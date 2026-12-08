@@ -32,13 +32,13 @@ struct Signal {
         return f0*t+f0*depth*(1-std::cos(2*Pi*fm*t))/(2*Pi*fm);
     }
     double rate(double t) const { return f0*(1+depth*std::sin(2*Pi*fm*t)); }
-    // The time of the next edge.
-    double next() {
-        const double n=double(++cycle);
+    // The time its phase passes `n` cycles.
+    double at(double n) const {
         double t=n/f0;
         for (int i=0;i<6;++i) t-=(cycles(t)-n)/rate(t);
         return t;
     }
+    double next() { return at(double(++cycle)); } // The time of the next rising edge.
     static uint32_t stamp(uint32_t start,double t) { return start+uint32_t(uint64_t(std::llround(t*TimerHz))); }
 };
 
@@ -72,9 +72,9 @@ void expectRelative(double expected,double actual,double tolerance,const char *w
 void setUp() {}
 void tearDown() {}
 
-// The fitted weighting within 1 dB of the table at both tone rates.
+// The fitted weighting within 1 dB of the table at both tones' rates, of rising edges alone and of both.
 void test_weighting_matches_table() {
-    for (double rate : {3000.0,3150.0})
+    for (double rate : {3000.0,3150.0,6000.0,6300.0})
         for (const auto &p : Table) {
             char message[64];
             const double db=decibels(Meter::weightedGain(p.hertz,rate));
@@ -246,6 +246,99 @@ void test_trend() {
     TEST_ASSERT_NOT_EQUAL(sequence,m.trendSequence());
 }
 
+// Both slopes: a falling edge half a cycle after each rising one, `fallDelay` later still (the comparator's
+// threshold off the midpoint, its slower falling delay), each edge `jitterSeconds` of uniform noise.
+Reading bothSlopes(Meter &m,double depth,double fallDelay,double jitterSeconds,bool both,uint32_t seed=11) {
+    m.configure(TimerHz,Tone::Hz3150);
+    Signal tone; tone.depth=depth;
+    const auto jitter=[&] { seed=seed*1664525U+1013904223U; return (double(seed>>8)/double(1U<<24)-.5)*2*jitterSeconds; };
+    double t=0;
+    while (t<6) {
+        t=tone.next();
+        m.edge(Signal::stamp(tone.start,t+jitter()),true);
+        const double fall=tone.at(double(tone.cycle)+.5)+fallDelay+jitter();
+        if (both) m.edge(Signal::stamp(tone.start,fall),false);
+    }
+    m.idle(Signal::stamp(tone.start,t+1/tone.f0)); // The timer after the last edge.
+    return m.reading();
+}
+
+// Both slopes read the modulation as rising edges alone, whatever the duty cycle: each sample is a whole
+// period of its slope.
+void test_both_slopes_read_alike() {
+    Meter m;
+    const Reading r=bothSlopes(m,0.001,20e-6,0,true);
+    char state[96];
+    std::snprintf(state,sizeof state,"tone %d edges %u chatter %u restarts %u",r.tone,(unsigned)m.edges(),(unsigned)m.chatter(),(unsigned)m.restarts());
+    TEST_ASSERT_TRUE_MESSAGE(r.settled,state);
+    TEST_ASSERT_EQUAL_UINT32(0,m.restarts());
+    TEST_ASSERT_DOUBLE_WITHIN(0.001,3150,r.hertz);
+    expectRelative(0.1,r.peakPercent[0],0.01,"weighted peak");
+    expectRelative(0.1/std::sqrt(2.0),r.rmsPercent[0],0.01,"weighted rms");
+    expectRelative(0.1/std::sqrt(2.0),r.rmsPercent[1],0.01,"unweighted rms");
+    const Reading pure=bothSlopes(m,0,20e-6,0,true);
+    TEST_ASSERT_LESS_THAN_FLOAT(0.001f,pure.peakPercent[0]);
+}
+
+// The comparator's timing noise: both slopes halve its variance, the RMS read on a pure tone down by
+// about sqrt 2 (the mean square over several runs: one 2 s window scatters by some 15 %).
+void test_both_slopes_lower_noise() {
+    Meter m;
+    double one[2]{},two[2]{};
+    for (uint32_t seed=1;seed<=8;++seed) {
+        const Reading a=bothSlopes(m,0,0,0.5e-6,false,seed), b=bothSlopes(m,0,0,0.5e-6,true,seed);
+        TEST_ASSERT_TRUE(a.settled && b.settled);
+        for (unsigned w=0;w<2;++w) { one[w]+=a.rmsPercent[w]*a.rmsPercent[w]; two[w]+=b.rmsPercent[w]*b.rmsPercent[w]; }
+    }
+    for (unsigned w=0;w<2;++w) {
+        char message[64];
+        const double ratio=std::sqrt(two[w]/one[w]);
+        std::snprintf(message,sizeof message,"rms ratio %u: %.3f",w,ratio);
+        TEST_ASSERT_TRUE_MESSAGE(ratio>0.66 && ratio<0.84,message);
+    }
+}
+
+// The comparator's threshold far off the tone's middle: pulses a fifth of the period long (and four
+// fifths) are real edges, read as any other, and duty() says how long they are.
+void test_both_slopes_short_pulses() {
+    for (double duty : {0.2,0.8}) {
+        Meter m;
+        const Reading r=bothSlopes(m,0.001,(duty-0.5)/3150,0,true);
+        TEST_ASSERT_TRUE(r.settled);
+        TEST_ASSERT_EQUAL_UINT32(0,m.restarts());
+        TEST_ASSERT_EQUAL_UINT32(0,m.chatter());
+        expectRelative(0.1,r.peakPercent[0],0.01,"weighted peak");
+        TEST_ASSERT_DOUBLE_WITHIN(0.002,duty,m.duty());
+        m.resetDuty();
+        TEST_ASSERT_TRUE(m.duty()<0);
+    }
+}
+
+// The threshold just under the tone's peak: pulses 3 % of the period long, their falling edges taken for
+// chatter (no reading), still give the duty cycle.
+void test_duty_of_needle_pulses() {
+    Meter m;
+    bothSlopes(m,0,(0.03-0.5)/3150,0,true);
+    TEST_ASSERT_DOUBLE_WITHIN(0.002,0.03,m.duty());
+}
+
+// A falling edge just after the rising one (chatter on the comparator's output) is ignored.
+void test_both_slopes_chatter() {
+    Meter m; m.configure(TimerHz,Tone::Hz3150);
+    Signal tone; tone.depth=0.001;
+    double t=0;
+    while (t<6) {
+        t=tone.next();
+        m.edge(Signal::stamp(tone.start,t),true);
+        m.edge(Signal::stamp(tone.start,t+2e-6),false);
+        m.edge(Signal::stamp(tone.start,tone.at(double(tone.cycle)+.5)),false);
+    }
+    const Reading r=m.reading();
+    TEST_ASSERT_TRUE(r.settled);
+    TEST_ASSERT_EQUAL_UINT32(0,m.restarts());
+    expectRelative(0.1,r.peakPercent[0],0.01,"weighted peak");
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_weighting_matches_table);
@@ -262,5 +355,10 @@ int main() {
     RUN_TEST(test_tone_lost_and_found);
     RUN_TEST(test_timer_wrap);
     RUN_TEST(test_trend);
+    RUN_TEST(test_both_slopes_read_alike);
+    RUN_TEST(test_both_slopes_lower_noise);
+    RUN_TEST(test_both_slopes_short_pulses);
+    RUN_TEST(test_duty_of_needle_pulses);
+    RUN_TEST(test_both_slopes_chatter);
     return UNITY_END();
 }

@@ -40,12 +40,13 @@ void captureTim2() {
 // Streaming (the wow and flutter meter): the strongest input filter, IC1F = 1111 (f_DTS / 32, N = 8) with
 // CKD = 10 (f_DTS = f_CK_INT / 4): an edge counts once TI1 held its level for 1024 timer clocks (5.1 us at
 // 200 MHz, 2.8 us at 360 MHz). The comparator's chatter around a slow tone's crossing is shorter; the
-// filter delays every edge alike, which no period sees.
+// filter delays every edge of a slope alike, which no period sees. Both slopes: IC1 captures TI1's rising
+// edges, IC2 (CC2S = 10: TI1FP2, the same filtered TI1) its falling ones (CC2P).
 void streamTim2() {
     TIM2->CR1=0; TIM2->SMCR=0; TIM2->CCER=0;
-    TIM2->CCMR1=TIM_CCMR1_CC1S_0|(15U<<TIM_CCMR1_IC1F_Pos);
+    TIM2->CCMR1=TIM_CCMR1_CC1S_0|(15U<<TIM_CCMR1_IC1F_Pos)|TIM_CCMR1_CC2S_1|(15U<<TIM_CCMR1_IC2F_Pos);
     TIM2->TISEL=0;
-    TIM2->CCER=TIM_CCER_CC1E; // CC1P = CC1NP = 0: rising edges.
+    TIM2->CCER=TIM_CCER_CC1E|TIM_CCER_CC2E|TIM_CCER_CC2P; // IC1 rising, IC2 falling.
     TIM2->EGR=TIM_EGR_UG; TIM2->SR=0;
     TIM2->CR1=TIM_CR1_CKD_1|TIM_CR1_ARPE|TIM_CR1_CEN;
 }
@@ -81,19 +82,30 @@ void PulseCounters::interrupt() {
         TIM4->SR=~TIM_SR_UIF; // W0C: preserve unrelated pending flags.
     }
 }
-// One rising edge of CH1 while timing: two register reads, the log's integer stores (EdgeLog::record).
+// One rising edge of CH1 while timing: two register reads, the log's integer stores (EdgeLog::record);
+// while streaming, the edges of both slopes, marked (EdgeStream::mark).
 void PulseCounters::capture() {
     PulseCounters *const self=active_;
     const uint32_t status=TIM2->SR;
     if (!self) { TIM2->DIER=0; return; }
-    if (!(status&TIM_SR_CC1IF)) return;
-    const uint32_t stamp=TIM2->CCR1; // Clears CC1IF.
     if (self->streaming_) {
-        // An overcapture lost an edge: the consumer sees one long period.
-        if (status&TIM_SR_CC1OF) TIM2->SR=~TIM_SR_CC1OF;
-        if (!self->stream_->push(stamp)) TIM2->DIER=0; // The storm guard: serviceStream re-arms.
+        // Both slopes, the older first when both are pending. An overcapture lost an edge: the consumer
+        // sees one long period of that slope.
+        const bool up=status&TIM_SR_CC1IF, down=status&TIM_SR_CC2IF;
+        if (!up && !down) return;
+        const uint32_t rise=up ? EdgeStream::mark(TIM2->CCR1,true) : 0;   // Clears CC1IF.
+        const uint32_t fall=down ? EdgeStream::mark(TIM2->CCR2,false) : 0; // Clears CC2IF.
+        if (status&(TIM_SR_CC1OF|TIM_SR_CC2OF)) TIM2->SR=~(status&(TIM_SR_CC1OF|TIM_SR_CC2OF));
+        const bool fallFirst=down && (!up || int32_t(fall-rise)<0);
+        bool ok=true;
+        if (fallFirst) ok=self->stream_->push(fall);
+        if (ok && up) ok=self->stream_->push(rise);
+        if (ok && down && !fallFirst) ok=self->stream_->push(fall);
+        if (!ok) TIM2->DIER=0; // The storm guard: serviceStream re-arms.
         return;
     }
+    if (!(status&TIM_SR_CC1IF)) return;
+    const uint32_t stamp=TIM2->CCR1; // Clears CC1IF.
     if (status&TIM_SR_CC1OF) { TIM2->SR=~TIM_SR_CC1OF; self->log_.overrun(); TIM2->DIER=0; return; }
     if (!self->log_.record(stamp)) TIM2->DIER=0; // The fast guard: the foreground hands back.
 }
@@ -101,7 +113,7 @@ uint32_t PulseCounters::read(uint32_t (&counts)[2]) const {
     CriticalSection guard;
     const uint32_t began=TIM5->CNT;
     // While timing, TIM2 counts f_CK_INT: CH1's count is the capture's edge total.
-    counts[0]=streaming_ ? stream_->total() : policy_.timing() ? log_.total() : uint32_t(TIM2->CNT);
+    counts[0]=streaming_ ? stream_->rises() : policy_.timing() ? log_.total() : uint32_t(TIM2->CNT);
     const uint32_t high=high_; const uint16_t low=TIM4->CNT;
     const bool pending=TIM4->SR&TIM_SR_UIF;
     const uint16_t after=pending ? TIM4->CNT : low;
@@ -231,7 +243,7 @@ void PulseCounters::beginStream() {
     snapshot_.channels[0]={};
     publish(1);
     Interrupts::attach(TIM2_IRQn,capture,CapturePriority);
-    TIM2->DIER=TIM_DIER_CC1IE;
+    TIM2->DIER=TIM_DIER_CC1IE|TIM_DIER_CC2IE;
 }
 void PulseCounters::endStream() {
     TIM2->DIER=0;
@@ -250,10 +262,10 @@ void PulseCounters::serviceStream(uint32_t now) {
     if (uint32_t(now-trippedAt_)<StreamHoldoffMs) return;
     CriticalSection guard;
     stream_->rearm();
-    (void)TIM2->CCR1; // A stamp captured while off is stale (the read clears CC1IF).
-    TIM2->SR=~TIM_SR_CC1OF;
+    (void)TIM2->CCR1; (void)TIM2->CCR2; // Stamps captured while off are stale (the reads clear CC1IF, CC2IF).
+    TIM2->SR=~(TIM_SR_CC1OF|TIM_SR_CC2OF);
     holding_=false;
-    TIM2->DIER=TIM_DIER_CC1IE;
+    TIM2->DIER=TIM_DIER_CC1IE|TIM_DIER_CC2IE;
 }
 void PulseCounters::stream(EdgeStream *target) {
     if (target==stream_) return;

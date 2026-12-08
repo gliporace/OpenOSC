@@ -28,13 +28,16 @@ double Biquad::gain(double hertz,double rate) const {
     return std::abs((b0+b1*z1+b2*z2)/(1.0+a1*z1+a2*z2));
 }
 
-void Meter::weightedChain(Biquad (&chain)[2],double rate) {
-    const double w1=omega(WeightingHighPass[0]),w2=omega(WeightingHighPass[1]),w3=omega(WeightingHighPass[2]);
-    const double w4=omega(WeightingLowPass);
-    // s^2 / ((s + w1)(s + w2)) and s w4 / ((s + w3)(s + w4)), then 0 dB at 4 Hz.
+void Meter::weightedChain(Biquad (&chain)[3],double rate) {
+    // Each pole pre-warped (its corner where the analog one has it, also at the tone's rate alone).
+    const auto warped=[rate](double hertz) { return 2*rate*std::tan(Pi*hertz/rate); };
+    const double w1=warped(WeightingHighPass[0]),w2=warped(WeightingHighPass[1]),w3=warped(WeightingHighPass[2]);
+    const double w4=warped(WeightingLowPass),w5=warped(NoiseLowPass);
+    // s^2 / ((s + w1)(s + w2)), s w4 / ((s + w3)(s + w4)) and the noise low-pass, then 0 dB at 4 Hz.
     chain[0]=Biquad::analog(1,0,0,1,w1+w2,w1*w2,rate);
     chain[1]=Biquad::analog(0,w4,0,1,w3+w4,w3*w4,rate);
-    const double g=chain[0].gain(ReferenceHertz,rate)*chain[1].gain(ReferenceHertz,rate);
+    chain[2]=Biquad::analog(0,0,w5*w5,1,std::sqrt(2.0)*w5,w5*w5,rate);
+    const double g=chain[0].gain(ReferenceHertz,rate)*chain[1].gain(ReferenceHertz,rate)*chain[2].gain(ReferenceHertz,rate);
     chain[1].b0/=g; chain[1].b1/=g; chain[1].b2/=g;
 }
 
@@ -45,8 +48,8 @@ void Meter::unweightedChain(Biquad (&chain)[2],double rate) {
 }
 
 double Meter::weightedGain(double hertz,double rate) {
-    Biquad c[2]; weightedChain(c,rate);
-    return c[0].gain(hertz,rate)*c[1].gain(hertz,rate);
+    Biquad c[3]; weightedChain(c,rate);
+    return c[0].gain(hertz,rate)*c[1].gain(hertz,rate)*c[2].gain(hertz,rate);
 }
 
 double Meter::unweightedGain(double hertz,double rate) {
@@ -59,9 +62,12 @@ void Meter::configure(uint32_t timerHertz,Tone tone) {
     const double nominal=toneHertz(tone);
     minimumTicks_=round32(timerHertz/(nominal*(1+ToneWindow)));
     maximumTicks_=round32(timerHertz/(nominal*(1-ToneWindow)));
-    acquireTarget_=round32(nominal*AcquireSeconds);
+    acquireTicksSpan_=round32(timerHertz*AcquireSeconds);
     chatterTicks_=round32(timerHertz/(nominal*4));
-    haveEdge_=false;
+    crossTicks_=round32(timerHertz/(nominal*16));
+    nominalTicks_=timerHertz/nominal;
+    resetDuty(); haveRawRise_=false;
+    haveEdge_=false; track_[0]={}; track_[1]={};
     restart();
     edges_=chatter_=restarts_=0;
 }
@@ -79,39 +85,49 @@ void Meter::restart() {
     bucket_={}; bucketFill_=0; trendHead_=trendCount_=0; ++trendSequence_;
 }
 
-void Meter::start() {
+void Meter::start(uint32_t stamp) {
     reference_=acquirePeriods_*double(timerHertz_)/double(acquireTicks_);
-    weightedChain(weighted_,reference_);
-    unweightedChain(unweighted_,reference_);
-    settleSamples_=round32(reference_*SettleSeconds);
-    blockSamples_=round32(reference_*BlockSeconds);
-    bucketSamples_=round32(reference_*BucketSeconds);
+    // The samples' rate as they came: the tone's with rising edges only, twice it with both.
+    rate_=(acquirePeriods_-1)*double(timerHertz_)/double(stamp-acquireStart_);
+    weightedChain(weighted_,rate_);
+    unweightedChain(unweighted_,rate_);
+    settleSamples_=round32(rate_*SettleSeconds);
+    blockSamples_=round32(rate_*BlockSeconds);
+    bucketSamples_=round32(rate_*BucketSeconds);
     samples_=0; current_={}; blockHead_=blockCount_=0; extra_=0;
     state_=State::Run;
 }
 
-void Meter::edge(uint32_t stamp) {
+void Meter::edge(uint32_t stamp,bool rising) {
     if (!timerHertz_) return;
     ++edges_;
-    if (!haveEdge_) { haveEdge_=true; last_=stamp; return; }
-    const uint32_t ticks=stamp-last_;
-    // An edge inside a period: the comparator's chatter just after the crossing, or another extra edge
-    // (noise); the period ends at the next real edge either way.
-    if (ticks<minimumTicks_) {
-        if (ticks<chatterTicks_) ++chatter_; else ++extra_;
-        return;
+    // The duty cycle from every edge, before any is left out: rising to falling, a share of the nominal
+    // period (pulses too short to pass for edges below still say where the threshold is).
+    if (rising) { rawRise_=stamp; haveRawRise_=true; }
+    else if (haveRawRise_) {
+        const uint32_t high=stamp-rawRise_;
+        if (high<nominalTicks_) { dutySum_+=high/nominalTicks_; ++dutyCount_; }
     }
-    last_=stamp;
+    // The comparator's chatter at the crossing: within a sixteenth of the period of the last edge, of the
+    // other slope (a threshold far off the tone's middle makes short pulses: real edges, a duty cycle
+    // below a quarter), or within a quarter of the last of its own slope.
+    if (haveEdge_ && rising!=lastRising_ && stamp-last_<crossTicks_) { ++chatter_; return; }
+    Track &track=track_[rising ? 0 : 1];
+    if (!track.have) { track.have=true; track.last=stamp; haveEdge_=true; last_=stamp; lastRising_=rising; return; }
+    const uint32_t ticks=stamp-track.last;
+    // An edge of this slope inside its period: an extra edge (noise); the period ends at the next real one.
+    if (ticks<minimumTicks_) { if (ticks<chatterTicks_) ++chatter_; else ++extra_; return; }
+    track.last=stamp; haveEdge_=true; last_=stamp; lastRising_=rising;
     if (ticks>maximumTicks_) { if (state_!=State::Search) restart(); return; }
     switch (state_) {
     case State::Search:
-        state_=State::Acquire; acquireTicks_=ticks; acquirePeriods_=1; extra_=0;
+        state_=State::Acquire; acquireTicks_=ticks; acquirePeriods_=1; acquireStart_=stamp; extra_=0;
         break;
     case State::Acquire:
-        acquireTicks_+=ticks;
-        if (++acquirePeriods_>=acquireTarget_) {
+        acquireTicks_+=ticks; ++acquirePeriods_;
+        if (stamp-acquireStart_>=acquireTicksSpan_) {
             // Every other edge skipped (a tone near twice the nominal) is no tone of ours.
-            if (extra_*4>acquirePeriods_) restart(); else start();
+            if (extra_*4>acquirePeriods_) restart(); else start(stamp);
         }
         break;
     case State::Run:
@@ -122,7 +138,7 @@ void Meter::edge(uint32_t stamp) {
 
 void Meter::sample(uint32_t ticks) {
     const double x=double(timerHertz_)/double(ticks)/reference_-1;
-    const double y[2]={weighted_[1].run(weighted_[0].run(x)),unweighted_[1].run(unweighted_[0].run(x))};
+    const double y[2]={weighted_[2].run(weighted_[1].run(weighted_[0].run(x))),unweighted_[1].run(unweighted_[0].run(x))};
     ++samples_;
     if (samples_>settleSamples_)
         for (unsigned w=0;w<2;++w) {
@@ -157,7 +173,7 @@ void Meter::closeBlock() {
 
 void Meter::idle(uint32_t now) {
     if (!haveEdge_ || !timerHertz_) return;
-    if (double(now-last_)>LostSeconds*timerHertz_) { haveEdge_=false; restart(); }
+    if (double(now-last_)>LostSeconds*timerHertz_) { haveEdge_=false; track_[0]={}; track_[1]={}; restart(); }
 }
 
 Reading Meter::reading() const {
