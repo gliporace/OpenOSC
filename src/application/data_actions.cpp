@@ -82,6 +82,8 @@ ApplicationController::ModeChange ApplicationController::selectMode(MeasurementM
     if (!data_.parallel() && !cancelAuto(now)) return ModeChange::Busy;
     if (panel_ == Panel::Bode) finishBode(now, Tooltip::Done, nullptr); // Any path (SCPI too): the instrument restored first.
     if (bodeOwns()) return ModeChange::Busy; // Its restore refused (busy) or unconfirmed: tried again, then the mode.
+    if (panel_ == Panel::Flutter) finishFlutter(now, Tooltip::Done, nullptr);
+    if (flutterOwns()) return ModeChange::Busy;
     const auto previousMeasurement = data_.measurementMode();
     if (!data_.select(next)) return ModeChange::Refused; // The menu and its edit stay as they are.
     dropEdit(now);
@@ -107,7 +109,7 @@ ApplicationController::ModeChange ApplicationController::selectMode(MeasurementM
 }
 bool ApplicationController::setParallel(bool enabled, uint32_t now) {
     if (data_.parallel() == enabled) return true;
-    if (autoBusy() || bodeOwns()) return false;
+    if (autoBusy() || bodeOwns() || flutterOwns()) return false;
     const auto previous = data_.measurementMode();
     const bool meterWasEnabled = data_.meterEnabled();
     if (!data_.setParallel(enabled, state_.mode)) return false;
@@ -315,6 +317,7 @@ bool ApplicationController::applyGenerator(const generator::Settings &settings, 
     case Panel::Analyze: analyzeKeys(keys, now); break;
     case Panel::Decoder: decoderPanelKeys(keys, now); break;
     case Panel::Bode: bodeKeys(KeyEvents{}, keys, now); break; // onKeys hands it on first (MODE included).
+    case Panel::Flutter: flutterKeys(KeyEvents{}, keys, now); break;
     default: editorKeys(keys, now, fine, repeated); break;
     }
 }

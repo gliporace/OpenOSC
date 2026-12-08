@@ -2634,6 +2634,34 @@
             "full": "Generador inactivo: frecuencia sobre el límite del DAC con este reloj",
             "short": "Generador inactivo: frec. > límite DAC"
         },
-        "msg_language_fonts_missing": "No se encontraron las fuentes del idioma; instale el firmware .OSC en Recovery"
+        "msg_language_fonts_missing": "No se encontraron las fuentes del idioma; instale el firmware .OSC en Recovery",
+        "analyze_wow_flutter": "Wow y flutter",
+        "wf_tone": "Tono",
+        "wf_weighting": {
+            "full": "Ponderación",
+            "short": "Ponder."
+        },
+        "wf_weighted": {
+            "full": "DIN ponderado",
+            "short": "DIN"
+        },
+        "wf_unweighted": {
+            "full": "Sin ponderar",
+            "short": "Sin pond."
+        },
+        "wf_drift": "Deriva",
+        "wf_no_tone": "Sin tono de {tone} en CH1",
+        "msg_wf_needs_scope": {
+            "full": "W&F requiere el osciloscopio (no Remoto)",
+            "short": "W&F: solo osciloscopio"
+        },
+        "msg_wf_needs_run": {
+            "full": "Pulse RUN primero: W&F requiere una captura en marcha",
+            "short": "Pulse RUN primero"
+        },
+        "msg_wf_closed": "W&F cerrado, osciloscopio restaurado",
+        "msg_wf_restoring": "W&F: instrumento ocupado, restaurando",
+        "msg_wf_restore_refused": "W&F: restauración rechazada: revise el osciloscopio",
+        "msg_wf_taken_over": "W&F cerrado: la captura fue tomada por otra función"
     }
 }

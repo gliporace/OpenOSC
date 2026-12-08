@@ -34,6 +34,7 @@
 //   limit clamps what plays and what the rows show; the saved start and stop stay as chosen (a lower
 //   drive and back keeps them).
 #include "openosc/application/controller.hpp"
+#include "openosc/application/analysis_slot.hpp"
 #include "openosc/application/menu_rows.hpp"
 #include "openosc/application/scpi_backend.hpp"
 #include "openosc/usb/instrument_usb.hpp"
@@ -123,11 +124,19 @@ template <class Output> Confirmation confirmation(const Output &output, bool on)
     return Confirmation::Failed;
 }
 constexpr int32_t CodeMax = Setup::CodeMax, CodeCoarse = 100; // Custom DAC codes: 0..4095, Left/Right 1, Up/Down 100.
-alignas(8) __attribute__((section(".bode"))) unsigned char storage[sizeof(BodeSession)];
+// The session in the analysis slot (ITCM, shared with the wow and flutter meter): built on first use, and
+// again after the meter took the slot (its last result is then gone).
+static_assert(sizeof(BodeSession) <= AnalysisSlot::Bytes && alignof(BodeSession) <= 8, "Bode's session fits the analysis slot");
 bool built = false;
+BodeSession *sessionObject = nullptr;
+void releaseSession() {
+    if (sessionObject) sessionObject->~BodeSession();
+    sessionObject = nullptr;
+    built = false;
+}
 BodeSession &session() {
-    if (!built) { new (storage) BodeSession(); built = true; }
-    return *reinterpret_cast<BodeSession *>(storage);
+    if (!built) { sessionObject = new (AnalysisSlot::take(AnalysisSlot::Owner::Bode, releaseSession)) BodeSession(); built = true; }
+    return *sessionObject;
 }
 // The frequencies offered for the start and the stop (BodePreferences::Steps below the limit, then the
 // limit). frequencyAt: a saved step at or above the limit, or Setup::Limit, plays at the limit.
@@ -478,6 +487,7 @@ void ApplicationController::openBode(uint32_t now) {
         : data_.scopeRecording() || data_.zeroBusy() || autoBusy() ? TextId::MsgFinishRunningOperation
         : TextId::Count;
     if (why != TextId::Count) { view_.notify(Tooltip::Unavailable, tr(why), now); return; }
+    if (flutterOwns()) { view_.notify(Tooltip::Unavailable, tr(TextId::MsgWfRestoring), now); return; } // Its original first.
     if (data_.generator().status() == DataStatus::HardwareError) { view_.notify(Tooltip::Critical, tr(TextId::MsgGeneratorFaultSwitchItOffAndOn), now); return; }
     if (data_.generator().busy()) { view_.notify(Tooltip::Unavailable, tr(TextId::MsgGeneratorBusyTryAgainWhenGenIs), now); return; } // A ZT706S frame on its way.
     auto &s = session();

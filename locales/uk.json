@@ -1832,6 +1832,31 @@
         "generator_fault_underrun": "Генератор зупинено: буфер ЦАП спорожнів",
         "generator_fault_transfer": "Генератор зупинено: помилка передавання DMA",
         "generator_fault_limit": "Генератор вимкнено: частота вища за межу ЦАП для цього такту",
-        "msg_language_fonts_missing": "Шрифти мови не знайдено; встановіть прошивку .OSC у Recovery"
+        "msg_language_fonts_missing": "Шрифти мови не знайдено; встановіть прошивку .OSC у Recovery",
+        "analyze_wow_flutter": "Детонація",
+        "wf_tone": "Тон",
+        "wf_weighting": "Фільтр",
+        "wf_weighted": {
+            "full": "DIN зваж.",
+            "short": "DIN"
+        },
+        "wf_unweighted": {
+            "full": "Без фільтра",
+            "short": "Без фільт."
+        },
+        "wf_drift": "Дрейф",
+        "wf_no_tone": "Немає тону {tone} на CH1",
+        "msg_wf_needs_scope": {
+            "full": "Детонація лише в режимі осцилографа (без дистанційного керування)",
+            "short": "Детонація: лише осцилограф"
+        },
+        "msg_wf_needs_run": {
+            "full": "Спершу натисніть RUN: для детонації потрібен запущений запис",
+            "short": "Спершу натисніть RUN"
+        },
+        "msg_wf_closed": "Детонацію закрито, осцилограф відновлено",
+        "msg_wf_restoring": "Детонація: прилад зайнятий, відновлення",
+        "msg_wf_restore_refused": "Детонація: відновлення відхилено: перевірте осцилограф",
+        "msg_wf_taken_over": "Детонацію закрито: запис перехоплено"
     }
 }

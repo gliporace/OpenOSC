@@ -215,6 +215,15 @@ class DataAccess : private calibration::ZeroInstrument, private generator::BusCl
     // to repeat. A counter stop (calibration, clock change, another view) returns CH1 to its gate; the
     // choice stays. HOLD leaves the counters running.
     void timeScopeCounter(bool timed) { counters_.timed(timed); }
+    // CH1's every rising edge (the trigger comparator's output, at the trigger level) into `target`
+    // while the Scope's counters run; null gives CH1 back to its counter. The stamps count
+    // scopeEdgeHertz(); a new scopeEdgeEpoch() (counters restarted: clock change, calibration) starts
+    // their sequence over. The stream is kept while the counters stop and start.
+    void streamScopeEdges(scope::EdgeStream *target) { counters_.stream(target); }
+    bool scopeEdgesStreaming() const { return counters_.streaming(); }
+    uint32_t scopeEdgeHertz() const { return counters_.timerHertz(); }
+    uint32_t scopeEdgeEpoch() const { return counters_.streamEpoch(); }
+    uint32_t scopeEdgeNow() const { return counters_.timerNow(); }
     // hardware: the offset PWM itself (scope_pwm.json), else the software zero (scope_zero.json).
     bool calibrateZero(uint32_t now,bool hardware=false);
     // The gain of one channel and range against `referenceVolts` at its probe tip (scope_gain.json).

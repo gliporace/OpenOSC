@@ -4,6 +4,7 @@
 #include "openosc/settings/tooltips.hpp"
 #include "openosc/ui/components/profile_glyph.hpp"
 #include "openosc/ui/components/bode_view.hpp"
+#include "openosc/ui/components/flutter_view.hpp"
 #include "openosc/settings/scope_appearance.hpp"
 #include "openosc/ui/components/scope_styles.hpp"
 #include "openosc/ui/scope/controls.hpp"
@@ -163,6 +164,8 @@ public:
     // host's overlay (no Scope elements drawn under it, the keys' bar at the bottom), the menu box hidden.
     ui::BodeView &bode() { return bode_; }
     void bodePlot(const ui::BodeViewData &data);
+    ui::FlutterView &flutter() { return flutter_; }
+    void flutterShow(const ui::FlutterViewData &data);
     void powerHold(int percent, const char *title) { powerHold_.show(percent, title); } // PowerHold::percent; -1 hides.
     void uptime(uint64_t elapsedUs);
     void service(uint32_t now);
@@ -227,8 +230,10 @@ private:
     lv_obj_t *clock_ = nullptr;
 #ifdef OPENOSC_APPLICATION
     ui::BodeView &bode_ = ui::bodeView(); // ITCM: outside main()'s stack frame.
+    ui::FlutterView &flutter_ = ui::flutterView();
 #else
     ui::BodeView bode_; // The native UI creates several independent views.
+    ui::FlutterView flutter_;
 #endif
     bool bodeHeader_ = false;
     bool clockEnabled_ = false;

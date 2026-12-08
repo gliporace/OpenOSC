@@ -54,12 +54,13 @@ bool PulseCounters::start() {
     TIM5->PSC=clock/1000000-1; TIM5->ARR=UINT32_MAX;
     TIM5->EGR=TIM_EGR_UG; TIM5->SR=0;
     TIM5->CR1=TIM_CR1_ARPE|TIM_CR1_CEN;
-    policy_.configure(clock); policy_.enable(timed_);
+    policy_.configure(clock); policy_.enable(timed_ && !stream_);
     high_=0; active_=this;
     Interrupts::attach(TIM4_IRQn,interrupt,5);
     TIM4->DIER=TIM_DIER_UIE;
     TIM2->CR1=TIM4->CR1=TIM_CR1_ARPE|TIM_CR1_CEN;
     invalidate(Board::milliseconds());
+    if (stream_) beginStream();
     return true;
 }
 void PulseCounters::interrupt() {
@@ -75,6 +76,12 @@ void PulseCounters::capture() {
     if (!self) { TIM2->DIER=0; return; }
     if (!(status&TIM_SR_CC1IF)) return;
     const uint32_t stamp=TIM2->CCR1; // Clears CC1IF.
+    if (self->streaming_) {
+        // An overcapture lost an edge: the consumer sees one long period.
+        if (status&TIM_SR_CC1OF) TIM2->SR=~TIM_SR_CC1OF;
+        if (!self->stream_->push(stamp)) TIM2->DIER=0; // The storm guard: serviceStream re-arms.
+        return;
+    }
     if (status&TIM_SR_CC1OF) { TIM2->SR=~TIM_SR_CC1OF; self->log_.overrun(); TIM2->DIER=0; return; }
     if (!self->log_.record(stamp)) TIM2->DIER=0; // The fast guard: the foreground hands back.
 }
@@ -82,7 +89,7 @@ uint32_t PulseCounters::read(uint32_t (&counts)[2]) const {
     CriticalSection guard;
     const uint32_t began=TIM5->CNT;
     // While timing, TIM2 counts f_CK_INT: CH1's count is the capture's edge total.
-    counts[0]=policy_.timing() ? log_.total() : uint32_t(TIM2->CNT);
+    counts[0]=streaming_ ? stream_->total() : policy_.timing() ? log_.total() : uint32_t(TIM2->CNT);
     const uint32_t high=high_; const uint16_t low=TIM4->CNT;
     const bool pending=TIM4->SR&TIM_SR_UIF;
     const uint16_t after=pending ? TIM4->CNT : low;
@@ -93,7 +100,7 @@ uint32_t PulseCounters::read(uint32_t (&counts)[2]) const {
 }
 void PulseCounters::filter(uint8_t level) const {
     TIM4->SMCR=smcr(level);
-    if (!policy_.timing()) TIM2->SMCR=smcr(level); // Timing, TIM2 counts its internal clock.
+    if (!policy_.timing() && !streaming_) TIM2->SMCR=smcr(level); // Capturing, TIM2 counts its internal clock.
 }
 void PulseCounters::publish(unsigned channels) {
     ++snapshot_.sequence;
@@ -127,11 +134,12 @@ void PulseCounters::service(uint32_t now) {
     }
     if (window_.snapshot().sequence!=sequence) cycle(now);
     if (policy_.timing()) serviceTimed(now);
+    if (streaming_) serviceStream(now);
 }
 void PulseCounters::cycle(uint32_t now) {
     const CounterSnapshot &gate=window_.snapshot();
     snapshot_.channels[1]=gate.channels[1];
-    if (policy_.timing()) { publish(2); return; } // CH1's gate windows count the capture's edges.
+    if (policy_.timing() || streaming_) { publish(2); return; } // CH1's gate windows count the capture's edges.
     snapshot_.channels[0]=policy_.gate(gate.channels[0],now);
     publish(3);
     if (policy_.enters(gate.channels[0],now)) enter(gate.channels[0],now);
@@ -179,12 +187,13 @@ void PulseCounters::leave(ReciprocalPolicy::Event why,uint32_t now) {
 }
 void PulseCounters::timed(bool on) {
     timed_=on;
-    policy_.enable(on);
+    policy_.enable(on && !stream_);
     if (!on && lease_.valid() && policy_.timing()) leave(ReciprocalPolicy::Event::Disabled,Board::milliseconds());
 }
 void PulseCounters::stop() {
     if (!lease_.valid()) return;
-    if (policy_.timing()) { TIM2->DIER=0; Interrupts::detach(TIM2_IRQn); TIM2->SR=0; }
+    if (policy_.timing() || streaming_) { TIM2->DIER=0; Interrupts::detach(TIM2_IRQn); TIM2->SR=0; }
+    streaming_=holding_=false;
     TIM2->CR1=TIM4->CR1=TIM5->CR1=0; TIM4->DIER=0;
     Interrupts::detach(TIM4_IRQn); TIM4->SR=0; active_=nullptr;
     GPIO_InitTypeDef gpio{}; gpio.Mode=GPIO_MODE_INPUT; gpio.Pull=GPIO_NOPULL;
@@ -196,4 +205,50 @@ void PulseCounters::stop() {
     for (auto &channel : snapshot_.channels) channel={};
     publish(3);
 }
+// CH1 captured into the stream from now on: the timed policy hands back first.
+void PulseCounters::beginStream() {
+    const uint32_t now=Board::milliseconds();
+    if (policy_.timing()) leave(ReciprocalPolicy::Event::Disabled,now);
+    policy_.enable(false);
+    TIM2->DIER=0;
+    stream_->arm(kernelHz_/StreamFastHz); // No interrupt yet: nothing else writes the stream.
+    captureTim2();
+    streaming_=true; holding_=false; ++epoch_;
+    uint32_t counts[2]; read(counts);
+    window_.rebase(0,counts[0]);
+    snapshot_.channels[0]={};
+    publish(1);
+    Interrupts::attach(TIM2_IRQn,capture,CapturePriority);
+    TIM2->DIER=TIM_DIER_CC1IE;
+}
+void PulseCounters::endStream() {
+    TIM2->DIER=0;
+    Interrupts::detach(TIM2_IRQn);
+    streaming_=holding_=false;
+    gateTim2(window_.filter());
+    policy_.enable(timed_);
+    uint32_t counts[2]; read(counts);
+    window_.rebase(0,counts[0]);
+    snapshot_.channels[0]={};
+    publish(1);
+}
+void PulseCounters::serviceStream(uint32_t now) {
+    if (!stream_->tripped()) return;
+    if (!holding_) { holding_=true; trippedAt_=now; return; }
+    if (uint32_t(now-trippedAt_)<StreamHoldoffMs) return;
+    CriticalSection guard;
+    stream_->rearm();
+    (void)TIM2->CCR1; // A stamp captured while off is stale (the read clears CC1IF).
+    TIM2->SR=~TIM_SR_CC1OF;
+    holding_=false;
+    TIM2->DIER=TIM_DIER_CC1IE;
+}
+void PulseCounters::stream(EdgeStream *target) {
+    if (target==stream_) return;
+    if (streaming_) endStream();
+    stream_=target;
+    if (!stream_) policy_.enable(timed_);
+    else if (lease_.valid()) beginStream();
+}
+uint32_t PulseCounters::timerNow() const { return streaming_ ? uint32_t(TIM2->CNT) : 0; }
 } // namespace openosc::scope

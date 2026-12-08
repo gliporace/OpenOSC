@@ -1780,6 +1780,25 @@
         "generator_fault_underrun": "Генератор остановлен: опустошение ЦАП",
         "generator_fault_transfer": "Генератор остановлен: ошибка передачи DMA",
         "generator_fault_limit": "Генератор выключен: частота выше предела ЦАП для этого такта",
-        "msg_language_fonts_missing": "Шрифты языка не найдены; установите прошивку .OSC в Recovery"
+        "msg_language_fonts_missing": "Шрифты языка не найдены; установите прошивку .OSC в Recovery",
+        "analyze_wow_flutter": "Детонация",
+        "wf_tone": "Тон",
+        "wf_weighting": "Фильтр",
+        "wf_weighted": {
+            "full": "DIN взвеш.",
+            "short": "DIN"
+        },
+        "wf_unweighted": {
+            "full": "Без фильтра",
+            "short": "Без фильт."
+        },
+        "wf_drift": "Дрейф",
+        "wf_no_tone": "Нет тона {tone} на CH1",
+        "msg_wf_needs_scope": "Детонация работает в режиме осциллографа (не удалённо)",
+        "msg_wf_needs_run": "Сначала RUN: для детонации нужна идущая запись",
+        "msg_wf_closed": "Детонация закрыта, осциллограф восстановлен",
+        "msg_wf_restoring": "Детонация: прибор занят, восстановление",
+        "msg_wf_restore_refused": "Детонация: восстановление отклонено: проверьте осциллограф",
+        "msg_wf_taken_over": "Детонация закрыта: запись перехвачена"
     }
 }

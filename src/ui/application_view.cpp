@@ -36,6 +36,7 @@ void ApplicationView::build(const Theme &theme) {
     channelTag_ = nullptr;
     if (clock_) lv_obj_delete(clock_);
     bode_.clear();
+    flutter_.clear();
     bodeHeader_ = false;
     clock_ = nullptr; clockInk_ = 0; clockLayout_ = 0; // The icons and the overview below are created at their usual places.
     channelTagChannel_ = NoTriggerChannel;
@@ -91,6 +92,7 @@ void ApplicationView::build(const Theme &theme) {
     lv_obj_add_event_cb(clock_, drawClock, LV_EVENT_DRAW_MAIN, this);
     lv_obj_set_hidden(clock_, true);
     bode_.create(screen, theme); // Over the plot, under the toast (raised when shown).
+    flutter_.create(screen, theme);
     trigger_ = label(screen,"",Layout::level(Layout::Trigger).x+plot::PlotFrame::TagWidth+1,4);
     lv_obj_set_size(trigger_,Layout::LevelWidth-plot::PlotFrame::TagWidth-1,14);
     lv_obj_set_style_text_font(trigger_,ui::Elements::font(12),0);
@@ -306,6 +308,7 @@ void ApplicationView::paintShell() {
     refreshTriggerColors(channelTagChannel_);
     overview_.palette(t);
     bode_.colors(t);
+    flutter_.colors(t);
     paintClock();
 }
 void ApplicationView::paintStatusIndicators() {
@@ -342,6 +345,7 @@ void ApplicationView::measurement(const ApplicationState &state) {
     restoreMenuOrder();
     lv_obj_set_hidden(menu_, true);
     bode_.hide();
+    flutter_.hide();
     bodeHeader_ = false;
     host_.activate(state.mode);
     paintShell(); // The Scope's appearance or the base theme, by the screen in front.
@@ -362,6 +366,21 @@ void ApplicationView::bodePlot(const ui::BodeViewData &data) {
     }
     bode_.show(data);
     if (toastShowing()) lv_obj_move_foreground(toast_); // A notice stays over the plot.
+}
+// The wow and flutter meter over the Scope, as bodePlot: its own header, nothing of the Scope under it.
+void ApplicationView::flutterShow(const ui::FlutterViewData &data) {
+    dismissAdjustment();
+    host_.overlay(true);
+    menuUptime_ = nullptr;
+    restoreMenuOrder();
+    lv_obj_set_hidden(menu_, true);
+    if (!bodeHeader_) {
+        bodeHeader_ = true;
+        host_.status("WOW & FLUTTER", ui::StatusTone::Neutral);
+        refreshIndicators();
+    }
+    flutter_.show(data);
+    if (toastShowing()) lv_obj_move_foreground(toast_); // A notice stays over the meter.
 }
 void ApplicationView::generatorActive(bool enabled) {
     if (generatorOn_ == enabled) return;

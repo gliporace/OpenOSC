@@ -1740,6 +1740,31 @@
         "msg_language_fonts_missing": {
             "full": "Polices de langue absentes ; installer le micrologiciel .OSC via Recovery",
             "note": "The font pack (/openosc/FONTS) of this firmware is missing or damaged. Localized fonts stay unavailable until Recovery installs the firmware .OSC again."
-        }
+        },
+        "analyze_wow_flutter": {
+            "full": "Pleurage et scintillement",
+            "short": "Pleurage"
+        },
+        "wf_tone": "Tonalité",
+        "wf_weighting": {
+            "full": "Pondération",
+            "short": "Pondér."
+        },
+        "wf_weighted": {
+            "full": "DIN pondéré",
+            "short": "DIN"
+        },
+        "wf_unweighted": {
+            "full": "Non pondéré",
+            "short": "Non pond."
+        },
+        "wf_drift": "Dérive",
+        "wf_no_tone": "Pas de tonalité {tone} sur CH1",
+        "msg_wf_needs_scope": "W&F exige Oscillo (hors commande distante)",
+        "msg_wf_needs_run": "Appuyer d'abord sur RUN : W&F exige l'acquisition active",
+        "msg_wf_closed": "W&F fermé, oscillo restauré",
+        "msg_wf_restoring": "W&F : instrument occupé, restauration",
+        "msg_wf_restore_refused": "W&F : restauration refusée : vérifier oscillo",
+        "msg_wf_taken_over": "W&F fermé : acquisition prise en charge ailleurs"
     }
 }

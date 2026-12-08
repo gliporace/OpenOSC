@@ -188,6 +188,7 @@ void ApplicationController::serviceMcuTemperature(uint32_t now) {
         serviceInterleaveMatchUi(now);
 #endif
         serviceBode(now);
+        serviceFlutter(now);
         pauseHiddenCapture(now, usb.enumerating(now));
         serviceImages(now);
         serviceCaptures(now);
@@ -367,7 +368,8 @@ void ApplicationController::onKeys(const KeyEvents& events, uint32_t now) {
     if (panel_ == Panel::InterleaveMatch) { interleaveMatchKeys(keys, now); return; }
 #endif
     if (panel_ == Panel::Bode) { bodeKeys(events, keys, now); return; } // MODE leaves it (restored); Remote ends it in serviceBode.
-    if (bodeRestoring()) { // Closing Bode can leave its generator ACK pending; the restore still owns Scope.
+    if (panel_ == Panel::Flutter) { flutterKeys(events, keys, now); return; } // MODE leaves it (restored).
+    if (bodeRestoring() || flutterOwns()) { // Closing Bode can leave its generator ACK pending; the restore still owns Scope.
         if ((events.longPress & Keypad::HoldSave) && !remote_ && uiReady_) startScreenshot(now); // Only the image (#76).
         return;
     }

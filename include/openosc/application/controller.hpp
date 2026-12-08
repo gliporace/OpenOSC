@@ -199,6 +199,17 @@ private:
     bool bodeRunning() const;
     bool bodeOwns() const; // The sweep's settings in force: running, or their restore pending (SCPI refused).
     bool bodeRestoring() const; // Not running, its restore not yet whole (a ZT706S acknowledge): no new sweep.
+    // Wow and flutter (flutter.cpp; ZT703S and ZT706S): its session lives in the analysis slot (ITCM,
+    // Bode's in turn), none here.
+    void openFlutter(uint32_t now);
+    void flutterKeys(const KeyEvents &events, uint32_t keys, uint32_t now);
+    void serviceFlutter(uint32_t now);
+    void finishFlutter(uint32_t now, Tooltip kind, const char *notice); // Restore the capture, close the panel.
+    bool restoreFlutter(uint32_t now);
+    void flutterLevel(uint32_t now);
+    void showFlutter();
+    ui::SoftKeys flutterSoftKeys() const;
+    bool flutterOwns() const; // The meter's capture in force: its panel open, or its restore pending.
     // The loop pass's overlay pause of full-rate capture (DataAccess::pauseCapture).
     bool inactiveWirelessPage() const;
     void pauseHiddenCapture(uint32_t now, bool enumerating);
@@ -510,7 +521,7 @@ private:
     bool restoreAuto();
     void serviceInstruments(uint32_t now);
     void queuePlotSave(uint32_t now);
-    enum class Panel { None, Display, Trigger, Frequency, Meter, MeterAppearance, MeterHold, MeterVoltageWarning, MeterLog, Sessions, MeterLayout, ScopeLayout, ScopeColors, Analyze, Decoder, Channel, Acquisition, Measurements, Generator, GeneratorLayout, AwgFiles, Confirmation, Images, Captures, Zero, InterleaveMatch, GainMatch, Bode, Companion };
+    enum class Panel { None, Display, Trigger, Frequency, Meter, MeterAppearance, MeterHold, MeterVoltageWarning, MeterLog, Sessions, MeterLayout, ScopeLayout, ScopeColors, Analyze, Decoder, Channel, Acquisition, Measurements, Generator, GeneratorLayout, AwgFiles, Confirmation, Images, Captures, Zero, InterleaveMatch, GainMatch, Bode, Flutter, Companion };
     Panel panel_ = Panel::None;
     // Menus over SCPI (GitHub #333, remote/menus.cpp): a host reads a menu's row by its token and sets it
     // through the panel's own list and apply path (MenuRows), and runs Analyze's and the Bode panel's

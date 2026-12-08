@@ -1563,6 +1563,22 @@
         "generator_fault_underrun": "信号源已停止：DAC 欠载",
         "generator_fault_transfer": "信号源已停止：DMA 传输错误",
         "generator_fault_limit": "信号源已关闭：频率超出当前时钟的 DAC 上限",
-        "msg_language_fonts_missing": "语言字体文件不可用；请在 Recovery 中更新固件 .OSC"
+        "msg_language_fonts_missing": "语言字体文件不可用；请在 Recovery 中更新固件 .OSC",
+        "analyze_wow_flutter": "速度波动（W&F）",
+        "wf_tone": "测试信号",
+        "wf_weighting": "曲线",
+        "wf_weighted": {
+            "full": "DIN 曲线",
+            "short": "DIN"
+        },
+        "wf_unweighted": "线性",
+        "wf_drift": "偏移",
+        "wf_no_tone": "CH1 无 {tone} 测试信号",
+        "msg_wf_needs_scope": "速度波动需在示波器模式（非远程）",
+        "msg_wf_needs_run": "请先按 RUN：速度波动需要正在运行的采集",
+        "msg_wf_closed": "速度波动已关闭，示波器已恢复",
+        "msg_wf_restoring": "速度波动：仪器繁忙，正在恢复",
+        "msg_wf_restore_refused": "速度波动：恢复被拒绝，请检查示波器",
+        "msg_wf_taken_over": "速度波动已关闭：采集被占用"
     }
 }

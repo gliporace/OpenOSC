@@ -44,6 +44,7 @@ void ApplicationController::pauseHiddenCapture(uint32_t now, bool enumerating) {
 #endif
         || panel_ == Panel::GainMatch // Live capture is the wizard's source.
         || bodeRunning() // A sweep takes records behind its own plot.
+        || panel_ == Panel::Flutter // The meter's level and trigger midpoint come from records.
         ;
     if (uiReady_ && view_.overlayActive() && !wirelessIdle && !data_.zeroBusy() && !measuring && !autoBusy() &&
         data_.scopeRequest().trigger.mode == scope::TriggerMode::Auto) hiddenAt_ = now;
@@ -87,6 +88,7 @@ void ApplicationController::refreshSoftKeys() {
         keys.keys[2] = ui::SoftKey{next, TextId::MsgView, true};
         keys.keys[3] = {TextId::MsgExit, TextId::MsgBode, true};
     }
+    else if (panel_ == Panel::Flutter && view_.flutter().visible()) keys = flutterSoftKeys();
     else if (panel_ == Panel::Images) keys = imageSoftKeys();
     else if (panel_ == Panel::Captures) keys = captureSoftKeys();
     else if (panel_ == Panel::Sessions) keys = sessionSoftKeys();
@@ -180,10 +182,10 @@ void ApplicationController::displayData(uint32_t now) {
     // The DAC stream halves the capture's maximum rate: said once as it starts (output on, PWM to DAC,
     // a Dedicated square below 1 kHz, a startup restore); the Scope's GEN note keeps ", ADC max /2".
     const bool captureHalved = data_.generatorLoadsBus();
-    if (captureHalved && !captureHalvedNoticed_ && uiReady_ && panel_ != Panel::Bode)
+    if (captureHalved && !captureHalvedNoticed_ && uiReady_ && panel_ != Panel::Bode && panel_ != Panel::Flutter)
         view_.notify(Tooltip::Advisory, tr(TextId::MsgGenOnDacScopeMaxSampleRate), now);
     captureHalvedNoticed_ = captureHalved;
-    if (state_.mode == MeasurementMode::Oscilloscope && panel_ != Panel::Bode) {
+    if (state_.mode == MeasurementMode::Oscilloscope && panel_ != Panel::Bode && panel_ != Panel::Flutter) {
         view_.scopeTriggerState(data_.scopeRequest().trigger.mode, data_.scopeWaiting());
         view_.scopeCounters(data_.scopeCounters());
         view_.scopeAutoSetup(autoBusy());
@@ -204,11 +206,11 @@ void ApplicationController::displayData(uint32_t now) {
     if (uint32_t(now - dataAt_) < interval) return;
     // Bode (#72): the sweep's own service takes its records; no readouts, no decoder, no trace meanwhile.
     if (state_.settingsOpen || panel_==Panel::Images || panel_==Panel::Captures || panel_==Panel::Sessions || panel_==Panel::AwgFiles || panel_==Panel::Zero || panel_==Panel::InterleaveMatch || panel_==Panel::GainMatch ||
-        panel_==Panel::Bode) {
+        panel_==Panel::Bode || panel_==Panel::Flutter) {
         readouts_.suspend(data_); // Not serviced while this lasts: no background lease is kept.
         dataAt_ = now;
         if (state_.mode == MeasurementMode::Oscilloscope) {
-            if (panel_ != Panel::Bode) view_.captureStatus(data_.status(), data_.scopeHeld());
+            if (panel_ != Panel::Bode && panel_ != Panel::Flutter) view_.captureStatus(data_.status(), data_.scopeHeld());
         } else if (state_.mode == MeasurementMode::Multimeter) {
             const auto &meter = data_.meter();
             char word[sizeof lastMeterHoldWord_];

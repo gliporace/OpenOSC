@@ -1696,6 +1696,25 @@
     "msg_language_fonts_missing": {
       "full": "Sprachfonts nicht gefunden; Firmware-.OSC in Recovery installieren",
       "note": "The font pack (/openosc/FONTS) of this firmware is missing or damaged. Localized fonts stay unavailable until Recovery installs the firmware .OSC again."
-    }
+    },
+    "analyze_wow_flutter": "Gleichlauf (W&F)",
+    "wf_tone": "Ton",
+    "wf_weighting": "Bewertung",
+    "wf_weighted": {
+      "full": "DIN bewertet",
+      "short": "DIN"
+    },
+    "wf_unweighted": {
+      "full": "Unbewertet",
+      "short": "Unbew."
+    },
+    "wf_drift": "Drift",
+    "wf_no_tone": "Kein {tone}-Ton an CH1",
+    "msg_wf_needs_scope": "W&F benötigt Scope (keine Fernsteuerung)",
+    "msg_wf_needs_run": "Zuerst RUN drücken: W&F benötigt eine laufende Erfassung",
+    "msg_wf_closed": "W&F geschlossen, Scope wiederhergestellt",
+    "msg_wf_restoring": "W&F: Gerät belegt, Wiederherstellung läuft",
+    "msg_wf_restore_refused": "W&F: Wiederherstellung abgelehnt: Scope prüfen",
+    "msg_wf_taken_over": "W&F geschlossen: Erfassung wurde anderweitig übernommen"
   }
 }

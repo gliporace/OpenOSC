@@ -6,6 +6,7 @@
 // not fit: ui::TextDiagnostics), no label clipped (one ending in an ellipsis is a name and allowed) or
 // outside its parent or the screen, no text shortened by its buffer (i18n::truncations).
 // argv[1]: the output directory (report.tsv; with --screenshots, <code>-<screen>.bmp).
+#include "openosc/measurement/wow_flutter.hpp"
 #include "openosc/decode/protocols/types.hpp"
 #include "openosc/decode/result.hpp"
 #include "openosc/generator/waveform.hpp"
@@ -755,6 +756,43 @@ int main(int argc, char **argv) {
         bode.results = false; bode.cursor.table = true; view.bodePlot(bode);
         shot(display);
         view.bode().hide();
+        // Wow and flutter: a settled reading of a 3150 Hz tone with 0.15 % at 4 Hz, then no tone.
+        {
+            static flutter::Meter meter;
+            constexpr uint32_t Clock = 200000000;
+            meter.configure(Clock, flutter::Tone::Hz3150);
+            for (uint64_t n = 1; n <= 3150 * 7; ++n) {
+                double t = n / 3150.0; // Edge n of f(t) = f0 (1 + d sin(2 pi fm t)): Newton on its phase.
+                for (int i = 0; i < 4; ++i) {
+                    const double w = 2 * 3.14159265358979 * 4, d = .0015;
+                    t -= (3150 * t + 3150 * d * (1 - std::cos(w * t)) / w - double(n)) / (3150 * (1 + d * std::sin(w * t)));
+                }
+                meter.edge(uint32_t(uint64_t(std::llround(t * Clock))));
+            }
+            ui::FlutterViewData flutter;
+            flutter.reading = meter.reading(); flutter.meter = &meter; flutter.levelVpp = .775f;
+            ui::SoftKeys keys;
+            keys.keys[0] = {"3150 Hz", TextId::WfTone, true};
+            keys.keys[1] = {TextId::WfWeighted, TextId::WfWeighting, true};
+            keys.keys[2] = {"0.4 %", TextId::MeterRangeRow, true};
+            keys.keys[3] = {TextId::MsgExit, "W&F", true};
+            fresh();
+            view.measurement(state);
+            begin("flutter");
+            view.flutterShow(flutter);
+            view.softKeys(&keys);
+            shot(display);
+            begin("flutter-no-tone");
+            char status[64];
+            i18n::format<TextId::WfNoTone>(status, sizeof status, "3150 Hz");
+            flutter.reading = {}; flutter.levelVpp = -1; flutter.status = status;
+            keys.keys[1] = {TextId::WfUnweighted, TextId::WfWeighting, true};
+            view.flutterShow(flutter);
+            view.softKeys(&keys);
+            shot(display);
+            view.softKeys(nullptr);
+            view.flutter().hide();
+        }
         // A notice of several lines over the Scope.
         fresh();
         begin("notice");
@@ -787,7 +825,7 @@ int main(int argc, char **argv) {
         failed += !ok;
     }
     std::fclose(report);
-    std::printf("Main screens (Scope, FFT, Trigger, decoder, DMM, generator, Bode, notice) in %u languages: %s; findings in %s/report.tsv\n",
+    std::printf("Main screens (Scope, FFT, Trigger, decoder, DMM, generator, Bode, W&F, notice) in %u languages: %s; findings in %s/report.tsv\n",
                 i18n::languageCount(), failed ? "FAILED" : "passed", directory.c_str());
     return failed ? 1 : 0;
 }

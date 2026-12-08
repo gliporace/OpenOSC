@@ -2027,6 +2027,32 @@
         "msg_language_fonts_missing": {
             "full": "Language fonts not found; install the firmware .OSC in Recovery",
             "note": "The font pack (/openosc/FONTS) of this firmware is missing or damaged. Localized fonts stay unavailable until Recovery installs the firmware .OSC again."
-        }
+        },
+        "analyze_wow_flutter": {
+            "full": "Wow & flutter",
+            "note": "Speed variation of a tape or record player, measured from a test tone."
+        },
+        "wf_tone": "Tone",
+        "wf_weighting": "Weighting",
+        "wf_weighted": {
+            "full": "DIN weighted",
+            "short": "DIN",
+            "note": "Wow and flutter weighting filter per IEC 60386 / DIN 45507."
+        },
+        "wf_unweighted": {
+            "full": "Unweighted",
+            "short": "Unwtd"
+        },
+        "wf_drift": "Drift",
+        "wf_no_tone": {
+            "full": "No {tone} tone on CH1",
+            "note": "The wow and flutter meter hears no test tone. {tone} is the nominal frequency, e.g. 3150 Hz."
+        },
+        "msg_wf_needs_scope": "W&F needs the Scope (not Remote)",
+        "msg_wf_needs_run": "Press RUN first: W&F needs a running capture",
+        "msg_wf_closed": "W&F closed, Scope restored",
+        "msg_wf_restoring": "W&F: instrument busy, restoring",
+        "msg_wf_restore_refused": "W&F: restore refused: check the Scope",
+        "msg_wf_taken_over": "W&F closed: the capture was taken over"
     }
 }
