@@ -166,6 +166,7 @@ Captured on a ZT703S running OpenOSC. The Bode screens replay a recorded twin-T 
 - Measurements, cursors, a hardware frequency counter, XY, MATH, FFT, reference traces, persistence and waveform density
 - UART, RS-232, RS-485, DMX512, I²C, SPI, LIN, CAN, ISO CAN FD, 1-Wire, Modbus RTU, WS2812, IR (NEC, RC-5, RC-6), MDIO, MAVLink, SBUS, CRSF and DShot decoding with CSV export
 - Bode analysis with gain, phase and stability margins
+- [Wow and flutter meter](docs/WOW_FLUTTER.md) for tape decks and record players: DIN weighted or unweighted peak and RMS, drift and level from a 3000 or 3150 Hz test tone, on an analog needle meter
 - Compressed CSV and RAW waveform export and on-device file management
 
 **Multimeter**
