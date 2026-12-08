@@ -81,6 +81,9 @@ i18n) is what the host tests compile — keep it free of HAL dependencies.
 
 - C++17, no exceptions, no RTTI, no heap allocation outside LVGL.
 - Device code is built with `-Os -flto`; do not switch to `-O2` (it caused USB EP0 reconnects on ZT703S).
+- The firmware links newlib-nano (`--specs=nano.specs`): `printf`/`snprintf` have no `%f`/`%e`/`%g` and print
+  nothing for them. Format floating-point values with `Decimal::fixed` / `Decimal::number`
+  (`include/openosc/data/decimal.hpp`). Host tests and `scripts/test_ui_screens.py` use glibc, so they won't catch it.
 - `pio run` must build all four environments without new warnings.
 - Do not modify `vendor/` except to update a third-party component as a whole.
 - Update README when behaviour or installation changes; user docs also live in the GitHub wiki and `docs/`.
