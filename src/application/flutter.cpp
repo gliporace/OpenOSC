@@ -23,6 +23,7 @@
 #include "openosc/ui/editors/trigger_editor.hpp"
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <new>
 
 namespace openosc {
@@ -40,10 +41,14 @@ struct FlutterSession {
     bool touched = false;          // The capture is the meter's (CH1 set up): restored before anything else.
     bool levelled = false;         // The trigger level was set at the tone's midpoint.
     bool configured = false;       // The meter has a clock.
+    // Diagnostics until a reading (the status line): what arrived over the last second.
+    uint32_t countedAt = 0, total = 0, chatter = 0, restarts = 0;
+    uint32_t edgeRate = 0, chatterRate = 0, restartRate = 0;
     char status[64] = "";
+    char detail[48] = "";
 };
 static_assert(sizeof(FlutterSession) <= AnalysisSlot::Bytes && alignof(FlutterSession) <= 8, "The session fits the analysis slot");
-constexpr uint32_t RetryMs = 50, LevelMs = 500, ShowMs = 100;
+constexpr uint32_t RetryMs = 50, LevelMs = 500, ShowMs = 100, CountMs = 1000;
 constexpr unsigned RetryLimit = 100;
 constexpr unsigned BatchesPerPass = 8; // 1024 stamps: more than the stream holds.
 
@@ -149,8 +154,15 @@ void ApplicationController::showFlutter() {
         i18n::format<TextId::WfNoTone>(s.status, sizeof s.status, tone);
     } else if (!d.reading.settled) std::snprintf(s.status, sizeof s.status, "%s...", tr(TextId::ZeroSettling));
     else s.status[0] = 0;
+    // Until a reading: edges a second from CH1, of them chatter, the meter's restarts a second, the edges the
+    // stream dropped (full) since it started; "off": the counters do not stream (the Scope is not running).
+    if (d.reading.settled) s.detail[0] = 0;
+    else if (data_.scopeEdgesStreaming())
+        std::snprintf(s.detail, sizeof s.detail, "CH1 %lu/s  c %lu/s  r %lu/s  d %lu", (unsigned long)s.edgeRate,
+                      (unsigned long)s.chatterRate, (unsigned long)s.restartRate, (unsigned long)s.stream.dropped());
+    else std::snprintf(s.detail, sizeof s.detail, "CH1 off");
     d.tone = choices.tone; d.weighting = choices.weighting; d.range = choices.range;
-    d.levelVpp = s.levelVpp; d.meter = &s.meter; d.status = s.status;
+    d.levelVpp = s.levelVpp; d.meter = &s.meter; d.status = s.status; d.detail = s.detail;
     view_.flutterShow(d);
 }
 
@@ -227,6 +239,17 @@ void ApplicationController::serviceFlutter(uint32_t now) {
             if (n < sizeof s.batch / sizeof *s.batch) break;
         }
         if (data_.scopeEdgesStreaming()) s.meter.idle(data_.scopeEdgeNow());
+    }
+    if (uint32_t(now - s.countedAt) >= CountMs) {
+        const auto rate = [](uint32_t current, uint32_t &previous) { // A restart of the count: from 0.
+            const uint32_t r = current >= previous ? current - previous : current;
+            previous = current;
+            return r;
+        };
+        s.countedAt = now;
+        s.edgeRate = rate(s.stream.total(), s.total);
+        s.chatterRate = rate(s.meter.chatter(), s.chatter);
+        s.restartRate = rate(s.meter.restarts(), s.restarts);
     }
     if (uint32_t(now - s.levelAt) >= LevelMs) { s.levelAt = now; flutterLevel(now); }
     view_.flutter().service(now);

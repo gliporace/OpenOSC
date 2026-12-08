@@ -6,6 +6,9 @@ namespace openosc::flutter {
 // (src/measurement/wow_flutter.cpp). Hardware-independent: the instrument feeds the stamps of CH1's
 // input capture, the host tests feed synthetic ones.
 //
+// An edge within a quarter of the nominal period after the last one is the comparator's chatter around
+// the crossing and is ignored; one further into the period is an extra edge, and too many of those (more
+// than a quarter of the periods) are no tone of ours (one near twice the nominal).
 // Each period between two edges is one sample of the tone's frequency, its deviation from the
 // reference (the mean of the first AcquireSeconds) a fraction. Two filter chains run on every sample:
 // - Weighted: the IEC 60386 / DIN 45507 / AES6 weighting, 0 dB at 4 Hz. An analog prototype fitted to
@@ -67,6 +70,12 @@ public:
     unsigned trendCount() const { return trendCount_; }
     Bucket trend(unsigned index) const;           // index < trendCount(), 0 the oldest.
     uint32_t trendSequence() const { return trendSequence_; } // Changes with each new bucket.
+    // Since configure() (diagnostics): every edge, those ignored as chatter (closer than a quarter of the
+    // nominal period after the last one), and the restarts of the search (a period out of the window,
+    // too many extra edges, the tone lost).
+    uint32_t edges() const { return edges_; }
+    uint32_t chatter() const { return chatter_; }
+    uint32_t restarts() const { return restarts_; }
 
     // The filter chains' gain at `hertz` for samples at `rate` (the tests check them against the table).
     static double weightedGain(double hertz,double rate);
@@ -96,6 +105,8 @@ private:
     uint64_t acquireTicks_=0;
     uint32_t acquirePeriods_=0,acquireTarget_=0;
     uint32_t extra_=0;                    // Edges skipped inside a period since the block (or acquisition) began.
+    uint32_t chatterTicks_=0;             // Closer than this to the last edge: chatter, not an extra edge.
+    uint32_t edges_=0,chatter_=0,restarts_=0;
     double reference_=0;                  // Hz.
     Biquad weighted_[2],unweighted_[2];
     uint32_t samples_=0,settleSamples_=0,blockSamples_=0,bucketSamples_=0;

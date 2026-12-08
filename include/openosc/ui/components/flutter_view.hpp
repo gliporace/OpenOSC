@@ -17,6 +17,7 @@ struct FlutterViewData {
     float levelVpp = -1;            // CH1's peak to peak (V); negative: unknown.
     const flutter::Meter *meter = nullptr; // Its trend.
     const char *status = "";        // Why there is no reading yet ("" with a reading).
+    const char *detail = "";        // Diagnostics until a reading, in the trend's box (not translated).
 };
 class FlutterView {
 public:

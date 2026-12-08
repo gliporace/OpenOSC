@@ -785,7 +785,7 @@ int main(int argc, char **argv) {
             begin("flutter-no-tone");
             char status[64];
             i18n::format<TextId::WfNoTone>(status, sizeof status, "3150 Hz");
-            flutter.reading = {}; flutter.levelVpp = -1; flutter.status = status;
+            flutter.reading = {}; flutter.levelVpp = -1; flutter.status = status; flutter.detail = "CH1 15750/s  c 12600/s  r 3/s  d 117";
             keys.keys[1] = {TextId::WfUnweighted, TextId::WfWeighting, true};
             view.flutterShow(flutter);
             view.softKeys(&keys);

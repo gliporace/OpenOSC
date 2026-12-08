@@ -164,6 +164,37 @@ void test_extra_edges_ignored() {
     expectRelative(0.1,r.peakPercent[0],0.01,"weighted peak");
 }
 
+// Comparator chatter: each crossing a burst of edges over 3 us. The meter locks, ignores the burst's tail as
+// chatter and reads the modulation as without it. With the burst's first edge up to +-1 us off the crossing
+// too (jitter), the RMS stays within 3 %; the peak picks the jitter's noise up (about +8 % here).
+Reading chattering(double jitterSeconds,Meter &m) {
+    m.configure(TimerHz,Tone::Hz3150);
+    Signal tone; tone.depth=0.001;
+    uint32_t seed=7;
+    const auto jitter=[&] { seed=seed*1664525U+1013904223U; return (double(seed>>8)/double(1U<<24)-.5)*2*jitterSeconds; };
+    double t=0;
+    while (t<6) {
+        t=tone.next();
+        const double first=t+jitter();
+        for (unsigned k=0;k<4;++k) m.edge(Signal::stamp(tone.start,first+k*1e-6));
+    }
+    m.idle(Signal::stamp(tone.start,t));
+    return m.reading();
+}
+void test_chatter_ignored() {
+    Meter m;
+    Reading r=chattering(0,m);
+    TEST_ASSERT_TRUE(r.settled);
+    expectRelative(0.1,r.peakPercent[0],0.01,"weighted peak");
+    TEST_ASSERT_TRUE(m.chatter()>=3*3150*5);
+    TEST_ASSERT_EQUAL_UINT32(0,m.restarts());
+    r=chattering(1e-6,m);
+    TEST_ASSERT_TRUE(r.settled);
+    TEST_ASSERT_EQUAL_UINT32(0,m.restarts());
+    expectRelative(0.1/std::sqrt(2.0),r.rmsPercent[0],0.03,"weighted rms with jitter");
+    expectRelative(0.1,r.peakPercent[0],0.10,"weighted peak with jitter");
+}
+
 // Twice the nominal: every other edge would be skipped, which is no tone of ours. Half: periods too long.
 void test_wrong_tone_not_locked() {
     TEST_ASSERT_FALSE(measure(6300,0,4).tone);
@@ -226,6 +257,7 @@ int main() {
     RUN_TEST(test_3000_hz_tone);
     RUN_TEST(test_settling);
     RUN_TEST(test_extra_edges_ignored);
+    RUN_TEST(test_chatter_ignored);
     RUN_TEST(test_wrong_tone_not_locked);
     RUN_TEST(test_tone_lost_and_found);
     RUN_TEST(test_timer_wrap);

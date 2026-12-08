@@ -60,8 +60,10 @@ void Meter::configure(uint32_t timerHertz,Tone tone) {
     minimumTicks_=round32(timerHertz/(nominal*(1+ToneWindow)));
     maximumTicks_=round32(timerHertz/(nominal*(1-ToneWindow)));
     acquireTarget_=round32(nominal*AcquireSeconds);
+    chatterTicks_=round32(timerHertz/(nominal*4));
     haveEdge_=false;
     restart();
+    edges_=chatter_=restarts_=0;
 }
 
 void Meter::setWeighting(Weighting w) {
@@ -70,6 +72,7 @@ void Meter::setWeighting(Weighting w) {
 }
 
 void Meter::restart() {
+    ++restarts_;
     state_=State::Search;
     acquireTicks_=0; acquirePeriods_=0; extra_=0;
     samples_=0; current_={}; blockHead_=blockCount_=0;
@@ -89,10 +92,15 @@ void Meter::start() {
 
 void Meter::edge(uint32_t stamp) {
     if (!timerHertz_) return;
+    ++edges_;
     if (!haveEdge_) { haveEdge_=true; last_=stamp; return; }
     const uint32_t ticks=stamp-last_;
-    // An extra edge inside a period (noise on the comparator): the period ends at the next real edge.
-    if (ticks<minimumTicks_) { ++extra_; return; }
+    // An edge inside a period: the comparator's chatter just after the crossing, or another extra edge
+    // (noise); the period ends at the next real edge either way.
+    if (ticks<minimumTicks_) {
+        if (ticks<chatterTicks_) ++chatter_; else ++extra_;
+        return;
+    }
     last_=stamp;
     if (ticks>maximumTicks_) { if (state_!=State::Search) restart(); return; }
     switch (state_) {

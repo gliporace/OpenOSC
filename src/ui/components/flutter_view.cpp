@@ -2,6 +2,7 @@
 #include "openosc/ui/components/elements.hpp"
 #include "openosc/ui/components/text_fit.hpp"
 #include "openosc/i18n/text.hpp"
+#include "openosc/data/decimal.hpp"
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -56,6 +57,16 @@ lv_point_precise_t polar(float degrees, float radius) {
     const float a = degrees * Degree;
     return {lv_value_precise_t(FlutterView::PivotX + std::sin(a) * radius), lv_value_precise_t(FlutterView::PivotY - std::cos(a) * radius)};
 }
+// `value` at `decimals`, then `suffix` ("+" first for a positive one with `sign`): the firmware's printf
+// (newlib nano) has no %f, so numbers go through Decimal::fixed.
+void number(char *out, size_t size, double value, unsigned decimals, const char *suffix = "", bool sign = false) {
+    size_t used = 0;
+    if (sign && value >= 0 && size > 1) out[used++] = '+';
+    const size_t n = Decimal::fixed(value, decimals, out + used, size - used);
+    if (!n) { std::snprintf(out, size, "%s", NoValue); return; }
+    used += n;
+    std::snprintf(out + used, size - used, "%s", suffix);
+}
 const char *weightingName(flutter::Weighting w) {
     return tr(w == flutter::Weighting::Weighted ? TextId::WfWeighted : TextId::WfUnweighted);
 }
@@ -63,7 +74,7 @@ const char *weightingName(flutter::Weighting w) {
 
 void FlutterView::percent(char *out, size_t size, float value, unsigned range) {
     const unsigned decimals = range + 1 >= RangeCount ? 2 : 3; // 4 %: hundredths; else thousandths.
-    std::snprintf(out, size, "%.*f", int(decimals), double(value));
+    number(out, size, value, decimals);
 }
 
 void FlutterView::create(lv_obj_t *parent, const Theme &theme) {
@@ -136,7 +147,7 @@ void FlutterView::dial(lv_layer_t *layer) const {
         char label[12];
         const float value = range * i / 2;
         if (i == 0) std::snprintf(label, sizeof label, "0");
-        else std::snprintf(label, sizeof label, value < .1f ? "%.2f" : value < 1 ? "%.1f" : "%.0f", double(value));
+        else number(label, sizeof label, value, value < .1f ? 2 : value < 1 ? 1 : 0);
         if (i == 1 && range == .1f) std::snprintf(label, sizeof label, ".05");
         const auto at = polar(angle(i / 2.f), Radius + 9);
         text(layer, label, int(at.x) - 20, int(at.y) - 7, 40, foreground_, 12, LV_TEXT_ALIGN_CENTER);
@@ -166,15 +177,17 @@ void FlutterView::readouts(lv_layer_t *layer) const {
         text(layer, tr(name), ColumnLeft, y + 1, width / 2, muted_);
         text(layer, shown, ColumnLeft + width / 3, y, width - width / 3, foreground_, 14, LV_TEXT_ALIGN_RIGHT);
     };
-    if (r.tone) std::snprintf(value, sizeof value, "%.2f Hz", r.hertz); else std::snprintf(value, sizeof value, "%s", NoValue);
+    if (r.tone) number(value, sizeof value, r.hertz, 2, " Hz"); else std::snprintf(value, sizeof value, "%s", NoValue);
     row(0, TextId::Frequency, value);
-    if (r.tone) std::snprintf(value, sizeof value, "%+.3f %%", double(r.driftPercent)); else std::snprintf(value, sizeof value, "%s", NoValue);
+    if (r.tone) number(value, sizeof value, r.driftPercent, 3, " %", true); else std::snprintf(value, sizeof value, "%s", NoValue);
     row(1, TextId::WfDrift, value);
     if (r.settled) { percent(value, sizeof value - 2, r.rmsPercent[w], data_.range); std::snprintf(value + std::strlen(value), 3, " %%"); }
     else std::snprintf(value, sizeof value, "%s", NoValue);
     row(2, TextId::MeasureRms, value);
-    if (data_.levelVpp >= 0) std::snprintf(value, sizeof value, data_.levelVpp < 1 ? "%.0f mVpp" : "%.2f Vpp",
-                                           double(data_.levelVpp < 1 ? data_.levelVpp * 1000 : data_.levelVpp));
+    if (data_.levelVpp >= 0) {
+        if (data_.levelVpp < 1) number(value, sizeof value, data_.levelVpp * 1000.0, 0, " mVpp");
+        else number(value, sizeof value, data_.levelVpp, 2, " Vpp");
+    }
     else std::snprintf(value, sizeof value, "%s", NoValue);
     row(3, TextId::Level, value);
 
@@ -201,11 +214,12 @@ void FlutterView::trend(lv_layer_t *layer) const {
     const float middle = (TrendTop + TrendBottom) / 2.f, half = (TrendBottom - TrendTop) / 2.f - 2;
     line(layer, TrendLeft + 1, middle, TrendRight - 1, middle, grid_);
     char label[12];
-    std::snprintf(label, sizeof label, range < 1 ? "+%.1f" : "+%.0f", double(range));
+    number(label, sizeof label, range, range < 1 ? 1 : 0, "", true);
     text(layer, label, 2, TrendTop - 2, TrendLeft - 4, muted_, 12, LV_TEXT_ALIGN_RIGHT);
     text(layer, "0", 2, int(middle) - 7, TrendLeft - 4, muted_, 12, LV_TEXT_ALIGN_RIGHT);
     label[0] = '-';
     text(layer, label, 2, TrendBottom - 12, TrendLeft - 4, muted_, 12, LV_TEXT_ALIGN_RIGHT);
+    if (*data_.detail) text(layer, data_.detail, TrendLeft + 4, TrendBottom - 15, TrendRight - TrendLeft - 8, muted_, 12, LV_TEXT_ALIGN_CENTER);
     const auto *m = data_.meter;
     if (!m || !data_.reading.tone) return;
     const unsigned n = m->trendCount();

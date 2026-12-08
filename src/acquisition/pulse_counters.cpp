@@ -37,6 +37,18 @@ void captureTim2() {
     TIM2->EGR=TIM_EGR_UG; TIM2->SR=0;
     TIM2->CR1=TIM_CR1_ARPE|TIM_CR1_CEN;
 }
+// Streaming (the wow and flutter meter): the strongest input filter, IC1F = 1111 (f_DTS / 32, N = 8) with
+// CKD = 10 (f_DTS = f_CK_INT / 4): an edge counts once TI1 held its level for 1024 timer clocks (5.1 us at
+// 200 MHz, 2.8 us at 360 MHz). The comparator's chatter around a slow tone's crossing is shorter; the
+// filter delays every edge alike, which no period sees.
+void streamTim2() {
+    TIM2->CR1=0; TIM2->SMCR=0; TIM2->CCER=0;
+    TIM2->CCMR1=TIM_CCMR1_CC1S_0|(15U<<TIM_CCMR1_IC1F_Pos);
+    TIM2->TISEL=0;
+    TIM2->CCER=TIM_CCER_CC1E; // CC1P = CC1NP = 0: rising edges.
+    TIM2->EGR=TIM_EGR_UG; TIM2->SR=0;
+    TIM2->CR1=TIM_CR1_CKD_1|TIM_CR1_ARPE|TIM_CR1_CEN;
+}
 }
 bool PulseCounters::start() {
     if (lease_.valid()) return true;
@@ -212,7 +224,7 @@ void PulseCounters::beginStream() {
     policy_.enable(false);
     TIM2->DIER=0;
     stream_->arm(kernelHz_/StreamFastHz); // No interrupt yet: nothing else writes the stream.
-    captureTim2();
+    streamTim2();
     streaming_=true; holding_=false; ++epoch_;
     uint32_t counts[2]; read(counts);
     window_.rebase(0,counts[0]);
