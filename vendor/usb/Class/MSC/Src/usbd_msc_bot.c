@@ -207,6 +207,12 @@ void MSC_BOT_DataIn(USBD_HandleTypeDef *pdev, uint8_t epnum)
       MSC_BOT_SendCSW(pdev, USBD_CSW_CMD_PASSED);
       break;
 
+    case USBD_BOT_FAILED_CSW:
+      hmsc->bot_state = USBD_BOT_IDLE;
+      (void)USBD_LL_PrepareReceive(pdev, MSCOutEpAdd, (uint8_t *)&hmsc->cbw,
+                                   USBD_BOT_CBW_LENGTH);
+      break;
+
     default:
       break;
   }
@@ -238,7 +244,19 @@ void MSC_BOT_DataOut(USBD_HandleTypeDef *pdev, uint8_t epnum)
     case USBD_BOT_DATA_OUT:
       if (SCSI_ProcessCmd(pdev, hmsc->cbw.bLUN, &hmsc->cbw.CB[0]) < 0)
       {
-        MSC_BOT_SendCSW(pdev, USBD_CSW_CMD_FAILED);
+        /* OpenOSC: a full chunk followed by more data requires a Bulk-Out halt on write
+           failure (BOT 1.0, section 6.7.3). A short receive or the last chunk ends the stage. */
+        uint32_t received = USBD_LL_GetRxDataSize(pdev, MSCOutEpAdd);
+        if ((received == MIN(hmsc->csw.dDataResidue, MSC_MEDIA_PACKET)) &&
+            (received < hmsc->csw.dDataResidue))
+        {
+          hmsc->bot_state = USBD_BOT_DATA_OUT_HALTED;
+          (void)USBD_LL_StallEP(pdev, MSCOutEpAdd);
+        }
+        else
+        {
+          MSC_BOT_SendCSW(pdev, USBD_CSW_CMD_FAILED);
+        }
       }
       break;
 
@@ -377,14 +395,23 @@ void  MSC_BOT_SendCSW(USBD_HandleTypeDef *pdev, uint8_t CSW_Status)
 
   hmsc->csw.dSignature = USBD_BOT_CSW_SIGNATURE;
   hmsc->csw.bStatus = CSW_Status;
-  hmsc->bot_state = USBD_BOT_IDLE;
+  if ((hmsc->bot_state == USBD_BOT_DATA_OUT_HALTED) || (hmsc->bot_state == USBD_BOT_FAILED_CSW))
+  {
+    hmsc->bot_state = USBD_BOT_FAILED_CSW;
+  }
+  else
+  {
+    hmsc->bot_state = USBD_BOT_IDLE;
+  }
 
   (void)USBD_LL_Transmit(pdev, MSCInEpAdd, (uint8_t *)&hmsc->csw,
                          USBD_BOT_CSW_LENGTH);
 
-  /* Prepare EP to Receive next Cmd */
-  (void)USBD_LL_PrepareReceive(pdev, MSCOutEpAdd, (uint8_t *)&hmsc->cbw,
-                               USBD_BOT_CBW_LENGTH);
+  if (hmsc->bot_state == USBD_BOT_IDLE)
+  {
+    (void)USBD_LL_PrepareReceive(pdev, MSCOutEpAdd, (uint8_t *)&hmsc->cbw,
+                                 USBD_BOT_CBW_LENGTH);
+  }
 }
 
 /**
@@ -452,6 +479,15 @@ void  MSC_BOT_CplClrFeature(USBD_HandleTypeDef *pdev, uint8_t epnum)
   {
     (void)USBD_LL_StallEP(pdev, MSCInEpAdd);
     (void)USBD_LL_StallEP(pdev, MSCOutEpAdd);
+  }
+  else if ((hmsc->bot_state == USBD_BOT_DATA_OUT_HALTED) || (hmsc->bot_state == USBD_BOT_FAILED_CSW))
+  {
+    /* Wait for the OUT clear-halt before sending the status. An IN clear-halt may retry it. */
+    uint8_t status_ep = (hmsc->bot_state == USBD_BOT_DATA_OUT_HALTED) ? MSCOutEpAdd : MSCInEpAdd;
+    if (epnum == status_ep)
+    {
+      MSC_BOT_SendCSW(pdev, USBD_CSW_CMD_FAILED);
+    }
   }
   else if (((epnum & 0x80U) == 0x80U) && (hmsc->bot_status != USBD_BOT_STATUS_RECOVERY))
   {

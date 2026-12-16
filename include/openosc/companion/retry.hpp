@@ -36,6 +36,15 @@ public:
         deadline_ = now + timeoutMs;
         fallbackAt_ = now + FastGraceMs;
     }
+    // The module has had time to return to Baud. Keep the request and its sequence. A long
+    // request can only fetch its cached reply here, then park its output if there is no reply.
+    void revert(uint32_t now) {
+        speed_ = from_ = alternate_ = misses_ = refusals_ = 0;
+        pinned_ = verifying_ = false;
+        full_ = sendable();
+        at_ = now;
+        if (int32_t(now + RecoveryMs - deadline_) > 0) deadline_ = now + RecoveryMs;
+    }
     // The transaction just done (at speed()) brought no answer: plan the next one.
     void missed(uint32_t now) {
         ++misses_;

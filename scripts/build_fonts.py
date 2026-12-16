@@ -9,7 +9,8 @@
 Sources are pinned by URL and SHA-256 in config/fonts.json and cached in build/fonts/. The converter is
 lv_font_conv at the manifest's version, run through npx (or $LV_FONT_CONV). A localized face carries
 ASCII, the manifest's default symbols and every other character of locales/*.json it has; the
-ideographs (and CJK punctuation) go to a Noto Sans SC subset at the face's size, its LVGL fallback.
+ideographs (and CJK punctuation) go to a Noto Sans SC subset at the face's size, its LVGL fallback,
+and the Hangul syllables to the Noto Sans KR subset that subset falls back to (cjk_fallback).
 """
 import argparse
 import hashlib
@@ -18,6 +19,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import urllib.request
 from pathlib import Path
 
@@ -34,14 +36,29 @@ def manifest():
     return json.loads(MANIFEST.read_text(encoding="utf-8"))
 
 
-def download(url, path, digest):
-    if not path.exists():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with urllib.request.urlopen(url, timeout=60) as response:
-            path.write_bytes(response.read())
-    actual = hashlib.sha256(path.read_bytes()).hexdigest()
+def verify(data, digest, name):
+    actual = hashlib.sha256(data).hexdigest()
     if actual != digest:
-        raise SystemExit(f"{path.name}: SHA-256 {actual}, expected {digest}")
+        raise SystemExit(f"{name}: SHA-256 {actual}, expected {digest}")
+
+
+def store(path, data, digest):
+    """Caches `data` at `path` only once it matches its pinned SHA-256, and only whole."""
+    verify(data, digest, path.name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # A staging folder of its own next to `path`: overlapping writers never share a file, the rename stays
+    # on one filesystem (atomic), and the folder goes away with an incomplete write.
+    with tempfile.TemporaryDirectory(dir=path.parent, prefix=path.name + ".") as staging:
+        partial = Path(staging) / path.name
+        partial.write_bytes(data)
+        partial.replace(path)
+
+
+def download(url, path, digest):
+    if path.exists():
+        return verify(path.read_bytes(), digest, path.name)
+    with urllib.request.urlopen(url, timeout=60) as response:
+        store(path, response.read(), digest)
 
 
 def instance_path(source, instance):
@@ -57,7 +74,11 @@ def prepare(m):
         variable = CACHE / "sources" / f"{source['family']}-Variable.ttf"
         download(source["source_url"], variable, source["sha256"])
         licence = OUTPUT / source["license_file"]
-        if hashlib.sha256(licence.read_bytes()).hexdigest() != source["license_sha256"]:
+        # Git may check these text files out with CRLF on Windows. Accept either line-ending form.
+        license_bytes = licence.read_bytes()
+        license_hashes = (hashlib.sha256(license_bytes).hexdigest(),
+                          hashlib.sha256(license_bytes.replace(b"\r\n", b"\n")).hexdigest())
+        if source["license_sha256"] not in license_hashes:
             raise SystemExit(f"Licence hash mismatch: {licence}")
         for instance in source["instances"]:
             path = instance_path(source, instance)
@@ -65,10 +86,10 @@ def prepare(m):
                 continue
             path.parent.mkdir(parents=True, exist_ok=True)
             axes = {"wght": instance["wght"]}
-            font = TTFont(variable)
-            if any(a.axisTag == "wdth" for a in font["fvar"].axes):
-                axes["wdth"] = instance.get("wdth", 100)
-            instantiateVariableFont(font, axes, inplace=True).save(path)
+            with TTFont(variable) as font:
+                if any(a.axisTag == "wdth" for a in font["fvar"].axes):
+                    axes["wdth"] = instance.get("wdth", 100)
+                instantiateVariableFont(font, axes, inplace=True).save(path)
     icons = CACHE / "sources/tabler-icons.ttf"
     if not icons.exists():
         import io
@@ -77,16 +98,22 @@ def prepare(m):
             data = response.read()
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
             member = next(x for x in archive.getmembers() if x.name.endswith("/tabler-icons.ttf"))
-            icons.write_bytes(archive.extractfile(member).read())
-    if hashlib.sha256(icons.read_bytes()).hexdigest() != m["icons"]["sha256"]:
-        raise SystemExit("Tabler icon font hash mismatch")
+            extracted = archive.extractfile(member)
+            if extracted is None:
+                raise SystemExit("Tabler icon font missing from archive")
+            with extracted:
+                store(icons, extracted.read(), m["icons"]["sha256"])
+    else:
+        verify(icons.read_bytes(), m["icons"]["sha256"], icons.name)
     return icons
 
 
 def converter(m):
     if os.environ.get("LV_FONT_CONV"):
         return [os.environ["LV_FONT_CONV"]]
-    return ["npx", "--yes", f"{m['converter']['package']}@{m['converter']['version']}"]
+    # Windows exposes npm executables as .cmd files, which subprocess cannot find as bare `npx`.
+    return ["npx.cmd" if os.name == "nt" else "npx", "--yes",
+            f"{m['converter']['package']}@{m['converter']['version']}"]
 
 
 def find(m, name):
@@ -102,21 +129,29 @@ def symbols(codepoints):
 
 
 def plan(m):
-    """The characters of each localized face and of each CJK subset."""
+    """The characters of each localized face and of each CJK subset. A character no face has goes to
+    the first subset of its fallback chain (cjk_fallback) whose source font has it."""
     from fontTools.ttLib import TTFont
     used = [c for c in i18n.characters() if c > 0x7E]
     localized = m["localized"]
+    chained = localized.get("cjk_fallback", {})
+    cmaps = {name: TTFont(instance_path(*find(m, name))).getBestCmap() for name in localized["cjk"]}
     faces, cjk = {}, {name: set() for name in localized["cjk"]}
     static = {name: {int(c, 16) for c in item["codepoints"]} for name, item in localized.get("static", {}).items()}
     for face in localized["faces"]:
         source, instance = find(m, face)
-        cmap = TTFont(instance_path(source, instance)).getBestCmap()
+        with TTFont(instance_path(source, instance)) as font:
+            cmap = font.getBestCmap()
         fallback = localized["fallback"][face]
         kept = static.get(fallback, set()) # Drawn by a static font in the chain: not generated here.
         own = sorted((set(c for c in used if c in cmap) | set(map(ord, m["converter"]["default_symbols"]))) - kept)
         faces[face] = own
-        subset = localized["static"][fallback]["fallback"] if fallback in static else fallback
-        cjk[subset].update(c for c in used if c not in cmap and c not in kept)
+        chain = [localized["static"][fallback]["fallback"] if fallback in static else fallback]
+        while chain[-1] in chained:
+            chain.append(chained[chain[-1]])
+        for c in used:
+            if c not in cmap and c not in kept:
+                cjk[next((s for s in chain if c in cmaps[s]), chain[0])].add(c)
     return faces, {k: sorted(v) for k, v in cjk.items()}
 
 
@@ -135,6 +170,19 @@ def pin(path, line_height, base_line):
     path.write_text(LINE.sub(lambda m: f"{m.group(1)}{line_height}{m.group(3)}{base_line}", text, count=1), encoding="utf-8")
 
 
+# Bidirectional controls (the left-to-right mark of the Persian texts): lv_font_conv writes them into
+# the comments as they are, which compilers flag (-Wbidi-chars) and editors draw invisibly.
+BIDI_CONTROLS = re.compile("[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+
+
+def visible(path):
+    """The generated file with its bidirectional controls written as <U+XXXX> (comments only carry them)."""
+    text = path.read_text(encoding="utf-8")
+    shown = BIDI_CONTROLS.sub(lambda m: f"<U+{ord(m.group(0)):04X}>", text)
+    if shown != text:
+        path.write_text(shown, encoding="utf-8")
+
+
 def run(command):
     subprocess.run([str(c) for c in command], cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
 
@@ -150,9 +198,12 @@ def generate(m, everything):
         source, instance = find(m, name)
         out = OUTPUT / f"{name}.c"
         packed = [o for o in options if o != "--no-compress"] if instance.get("compress") else options # RLE (LV_USE_FONT_COMPRESSED).
+        chained = localized.get("cjk_fallback", {}).get(name)
         run([*conv, "--size", instance["size"], *packed, "--font", instance_path(source, instance).relative_to(ROOT),
-             "--symbols", symbols(chars), "--lv-font-name", f"openosc_{name}", "-o", out.relative_to(ROOT)])
-        print(f"{name}: {len(chars)} glyphs")
+             "--symbols", symbols(chars), "--lv-font-name", f"openosc_{name}",
+             *(["--lv-fallback", f"openosc_{chained}"] if chained else []), "-o", out.relative_to(ROOT)])
+        visible(out)
+        print(f"{name}: {len(chars)} glyphs" + (f", fallback {chained}" if chained else ""))
     for face, chars in faces.items():
         source, instance = find(m, face)
         out = OUTPUT / f"{face}.c"
@@ -164,6 +215,7 @@ def generate(m, everything):
         run([*conv, "--size", instance["size"], *options, *font, "-r", settings["default_range"], "--symbols", symbols(chars),
              "--lv-font-name", f"openosc_{face}", "--lv-fallback", f"openosc_{localized['fallback'][face]}", "-o", out.relative_to(ROOT)])
         pin(out, *metrics(reference))
+        visible(out)
         print(f"{face}: ASCII + {len(chars)} glyphs, fallback {localized['fallback'][face]}, line {metrics(out)}")
     if everything: # The other faces exactly as the manifest defines them (digits and their symbols).
         for source in m["fonts"]:
@@ -182,15 +234,20 @@ def generate(m, everything):
 
 
 RANGE = re.compile(r"\.range_start = (\d+), \.range_length = (\d+), \.glyph_id_start = \d+,\s*"
-                   r"\.unicode_list = (\w+|NULL)", re.S)
+                   r"\.unicode_list = (\w+|NULL), \.glyph_id_ofs_list = (\w+|NULL)", re.S)
 
 
 def coverage(path):
     """The code points an lv_font_conv C file has (its cmaps: ranges and sparse lists) and its fallback."""
     text = path.read_text(encoding="utf-8")
     points = set()
-    for start, length, listed in RANGE.findall(text):
+    for start, length, listed, offsets in RANGE.findall(text):
         start, length = int(start), int(length)
+        if listed == "NULL" and offsets != "NULL": # FORMAT0_FULL: offset 0 after the first is a hole.
+            body = re.search(rf"static const uint8_t {offsets}\[\] = \{{(.*?)\}};", text, re.S).group(1)
+            values = [int(x, 0) for x in re.findall(r"0x[0-9a-fA-F]+|\d+", body)]
+            points.update(start + i for i, o in enumerate(values) if i == 0 or o)
+            continue
         if listed == "NULL":
             points.update(range(start, start + length))
             continue

@@ -19,7 +19,7 @@ Kind Controls::kind(unsigned row) const {
     case PeakHold: case Glow: case Visible: case Invert: case TimeCursors: case VoltageCursors:
     case FftDc: case FftFullRate: case FftThd: case SquareGrid: return Kind::Toggle;
     case Pan: case Gain: case Position: case CursorAX: case CursorBX: case CursorAY: case CursorBY: case CounterPpm: return Kind::Number;
-    case CenterTrigger: case Reference: case Clear: return Kind::Action;
+    case CenterTrigger: case Reference: case Clear: case ResetPan: return Kind::Action;
     default: return Kind::Choice;
     }
 }
@@ -30,7 +30,7 @@ TextId Controls::nameId(unsigned row) const {
     case Section: return T::ControlsSection;
     case Channel: return T::Channel;
     case View: return T::ControlsView;
-    case TraceStyle: return T::ControlsTrace;
+    case TraceStyle: return T::ScopeTraceStyle;
     case GridStyle: return T::ControlsGrid;
     case GridBrightness: return T::ControlsGridBrightness;
     case SquareGrid: return T::ControlsSquareGrid;
@@ -41,6 +41,7 @@ TextId Controls::nameId(unsigned row) const {
     case Zoom: return T::ControlsZoom;
     case Pan: return T::ControlsPan;
     case CenterTrigger: return T::TriggerCenter;
+    case ResetPan: return T::AnalyzeResetPan;
     case TimeCursors: return spectrum ? T::ControlsFrequencyCursors : T::ControlsTimeCursors;
     case VoltageCursors: return spectrum ? T::ControlsLevelCursors : T::ControlsVoltageCursors;
     case CursorAX: return spectrum ? T::ControlsCursorAFrequency : T::ControlsCursorATime;
@@ -84,7 +85,8 @@ unsigned Controls::choices(unsigned row) const {
     case Section: return unsigned(Group::Count);
     case Channel: case FftScale: case CounterEstimate: case CounterTimed: case MathCoupling: return 2;
     case FftSource: return 1U + enabled[0] + enabled[1];
-    case View: case GridStyle: case Average: case FftWindow: case FftAverages: return 4;
+    case View: return unsigned(Mode::Waterfall) + 1;
+    case GridStyle: case Average: case FftWindow: case FftAverages: return 4;
     case TraceStyle: case MathTrace: case TraceInterpolation: case SampleReduction: case CounterSource: case CounterAverage: return 3;
     case CounterDecimals: return 1 + CounterOptions::MaximumDecimals - CounterOptions::MinimumDecimals + 1; // Auto, 2..6.
     case Persistence: return sizeof Persistences / sizeof *Persistences;
@@ -157,7 +159,10 @@ void Controls::choiceName(unsigned row, unsigned i, char *text, size_t capacity)
         if (i == 1 || i == 2) std::snprintf(text, capacity, "CH%u", view.number(i - 1));
         else i18n::copy(text, capacity, i ? T::Count : T::Off);
         break;
-    case View: pick(views, 4); break;
+    case View: // The waterfall's name is translated: the older views keep theirs in every language.
+        if (i == unsigned(Mode::Waterfall)) i18n::copy(text, capacity, T::ControlsWaterfall);
+        else pick(views, 4);
+        break;
     case TraceStyle: take(styles, 3); break;
     case GridStyle: take(grids, 4); break;
     case MathTrace: // CH1 op CH2 by input, each named by its on-screen number.
@@ -177,7 +182,9 @@ void Controls::choiceName(unsigned row, unsigned i, char *text, size_t capacity)
     case CounterEstimate: take(estimates, 2); break;
     case CounterTimed: take(timings, 2); break;
     case Persistence: {
-        const auto autoDensity = [](const ChannelOptions &channel) { return channel.graded() && !channel.hasDensityDuration(); };
+        const auto autoDensity = [](const ChannelOptions &channel) {
+            return channel.graded() && !channel.phosphor() && !channel.hasDensityDuration();
+        };
         if (i < choices(row) && Persistences[i] == InfinitePersistence) i18n::copy(text, capacity, T::ControlsInfinite);
         // A graded channel (GitHub #85) keeps its density for the persistence, or this with none.
         else if (i == 0 && options.graded() && (autoDensity(options.channels[0]) || autoDensity(options.channels[1])))
@@ -203,6 +210,12 @@ void Controls::choiceName(unsigned row, unsigned i, char *text, size_t capacity)
         break;
     }
 }
+bool Controls::channelValue(const ChannelOptions &channel, unsigned row, char *text, size_t capacity) {
+    if (row == Gain) std::snprintf(text, capacity, "%u%%", channel.gainPercent);
+    else if (row == Position) std::snprintf(text, capacity, "%d/1000", channel.positionPermille - 500);
+    else return false;
+    return true;
+}
 void Controls::value(unsigned row, char *text, size_t capacity) const {
     const auto &o = options;
     const auto &cursor = o.cursors;
@@ -210,8 +223,7 @@ void Controls::value(unsigned row, char *text, size_t capacity) const {
     case Pan:
         std::snprintf(text, capacity, "%ld/1000", long(number(row)));
         break;
-    case Gain: std::snprintf(text, capacity, "%u%%", o.channels[channel].gainPercent); break;
-    case Position: std::snprintf(text, capacity, "%d/1000", o.channels[channel].positionPermille - 500); break;
+    case Gain: case Position: channelValue(o.channels[channel], row, text, capacity); break;
     case CursorAX: std::snprintf(text, capacity, "%u/1000", cursor.xA); break;
     case CursorBX: std::snprintf(text, capacity, "%u/1000", cursor.xB); break;
     case CursorAY: std::snprintf(text, capacity, "%u/1000", cursor.yA); break;

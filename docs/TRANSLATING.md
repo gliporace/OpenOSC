@@ -1,7 +1,7 @@
 # Translating OpenOSC
 
 The instrument's interface is available in English (the default and the fallback), German, Simplified Chinese,
-Russian, Spanish, Ukrainian and French. Choose the language in **Settings → Language**. The list shows each
+Russian, Spanish, Ukrainian, French, Slovak, Italian, Korean, Dutch, Polish and Persian. Choose the language in **Settings → Language**. The list shows each
 language in its own name, the change applies at once without a restart, and the choice is saved with
 the other settings.
 
@@ -12,9 +12,9 @@ before a build.
 
 | Path | Purpose |
 | --- | --- |
-| `locales/languages.json` | The languages in menu order. English is first. `complete: true` makes a missing text an error. |
+| `locales/languages.json` | The languages in menu order. English is first. `complete: true` makes a missing text an error. `default_build: false` leaves a language out of the default `pio run` image (see [Images and languages](#images-and-languages)). |
 | `locales/en.json` | Every text identifier and its English text: the reference for placeholders. |
-| `locales/<code>.json` | One language (`de`, `zh-CN`, `ru`, `es`, `uk`, `fr`). The file name is the language code. |
+| `locales/<code>.json` | One language (`de`, `zh-CN`, `ru`, `es`, `uk`, `fr`, `sk`, `it`, `ko`, `nl`, `pl`, `fa`). The file name is the language code. |
 | `scripts/i18n.py` | Validates the locales and generates the firmware tables. |
 | `include/openosc/i18n/text_id.hpp`, `src/i18n/catalog.cpp` | Generated tables (checked in, never edited by hand). |
 | `config/fonts.json`, `scripts/build_fonts.py` | Font sources, the characters each font carries, and the coverage check. |
@@ -39,6 +39,14 @@ A locale file:
 - Identifiers are `lower_snake_case`. Texts are UTF-8 in Unicode NFC form, with no byte order mark,
   no leading or trailing spaces, and no control characters except `\n` for a second line in a notice.
 - Ukrainian text uses `ʼ` (U+02BC) as its apostrophe.
+- Persian text joins its letters with zero-width non-joiners (ZWNJ, U+200C) where orthography
+  requires them, and keeps Latin digits: the firmware formats readings and times as ASCII digits,
+  and mixing Persian digits with them on one screen looks broken.
+- Arabic-script text is written in its base letters. `scripts/i18n.py` stores it shaped
+  (`scripts/arabic_script.py`): each letter becomes its contextual presentation form, the joiners
+  are dropped, and each placeholder is set between left-to-right marks, so a value keeps its digit
+  groups in order. LVGL orders the right-to-left runs when it draws (`LV_USE_BIDI`). Combining marks
+  (harakat) are refused, as LVGL cannot place them on their letter.
 - Placeholders are named: `{value}`, `{time}`. A translation uses the same names as English, in any
   order. Write `{{` and `}}` for literal braces. A text has at most four placeholders.
 - In `en.json`, a text with two or more placeholders lists them under `args` in the order the firmware
@@ -84,6 +92,7 @@ interfaces or fixed-width listings:
 ## Adding a language
 
 1. Copy `locales/en.json` to `locales/<code>.json`, set `language`, and translate the strings.
+   Remove all `args` fields from the copy: placeholder argument order belongs only to `en.json`.
 2. Add `{"code": "<code>", "complete": false}` to `locales/languages.json`. Untranslated texts show
    in English. Set `complete` to `true` once every text is translated.
 3. Run `python3 scripts/i18n.py generate`. `python3 scripts/i18n.py report` lists missing texts and
@@ -92,13 +101,26 @@ interfaces or fixed-width listings:
    network access once (the sources are pinned by URL and SHA-256 and cached in `build/fonts/`),
    Python `fontTools`, and Node.js for `lv_font_conv`. Scripts beyond Latin, Cyrillic and CJK need a
    source font with those glyphs in `config/fonts.json`.
-5. Build both models and check the flash use (`pio run`). The firmware stores every language's texts.
+5. Build both models and check the flash use (`pio run`). The default image stores the texts of every
+   language without `default_build: false`.
    The glyph bitmaps a language adds beyond English go to the font pack of the `.OSC` (see
    [Fonts](#fonts)), so they count against the storage drive.
 
-`pio run` builds with all registered languages for development. The release build creates an
-English-only `.OSC` and a separate English + one language `.OSC` for each registered translation
-on both models. Each bilingual file bundles the fonts it needs.
+## Images and languages
+
+Every registered language is validated by `scripts/i18n.py`, generated into the checked-in tables,
+covered by the host tests (`native`, `native_ui`) and released as its own English + language `.OSC`.
+The STM32 application image chooses which languages it stores:
+
+| Build | Languages in the image |
+| --- | --- |
+| `pio run` | English, German, Chinese, Russian, Spanish, Ukrainian, French, Slovak, Italian, Korean, Dutch and Polish. The ZT703S flash limit requires `default_build: false` for Persian. |
+| `OPENOSC_RELEASE_LANGUAGE=<code> pio run` | English and that language, as in the release. `fa` gives English + Persian. |
+| `OPENOSC_LANGUAGES=pl,fa pio run` | English and the listed languages, in menu order. Use this for development images with a group of languages that fits in flash. |
+
+Set only one of the two variables. The release build creates an English-only `.OSC` and a separate
+English + one language `.OSC` for each registered translation on both models. Each bilingual file
+bundles the fonts it needs.
 
 ## Checks
 
@@ -142,19 +164,21 @@ outcome. Buffers that had to shorten a formatted text are counted too.
 | `ui_11c`, `ui_12`, `ui_14`, `ui_24` (IBM Plex Sans) | Interface text | ASCII, symbols, Latin and Cyrillic letters of the locales |
 | `mono_12`, `mono_14`, `mono_24` (Noto Sans Mono) | Values and tables | The same set |
 | `cjk_12`, `cjk_14`, `cjk_24` (Noto Sans SC) | Fallback of the faces above | The ideographs and CJK punctuation of the locales |
+| `hangul_12`, `hangul_14`, `hangul_24` (Noto Sans KR) | Fallback of `cjk_*` | The Hangul syllables of the locales |
+| `arabic_12`, `arabic_14`, `arabic_24` (Vazirmatn) | Fallback of `hangul_*` | The presentation forms and punctuation of the shaped Persian texts |
 | `arrows_12` | Menu down arrow before `cjk_12` | U+2193 |
 
 Each face keeps the line height and baseline of its ASCII set, so English layouts do not move. All
-fonts are 4 bits per pixel. `cjk_24` is RLE-compressed (`LV_USE_FONT_COMPRESSED`). The 12 and 14 px
+fonts are 4 bits per pixel. `cjk_24`, `hangul_24` and `arabic_24` are RLE-compressed (`LV_USE_FONT_COMPRESSED`). The 12 and 14 px
 subsets stay uncompressed because every menu draws them. The font licenses (SIL Open Font License 1.1)
 are next to the fonts in `src/ui/fonts/`.
 
-The firmware build splits the localized faces (`ui_*`, `mono_*` and `cjk_*`) with
+The firmware build splits the localized faces (`ui_*`, `mono_*`, `cjk_*`, `hangul_*` and `arabic_*`) with
 `scripts/font_pack.py`. The firmware keeps every glyph's metrics, the character maps and line metrics,
 and the bitmaps of ASCII, the default symbols, every character of the English texts and of each
 language's own name, so English and **Settings → Language** never depend on the pack. The other
 bitmaps, unchanged, form the font pack of the `.OSC` file. Recovery publishes it as
 `/openosc/FONTS/LNG-XXXXXXXX.FNT`, named by its CRC-32, and the firmware uses the pack it was built with.
-A refresh reads those glyphs through a small cache. German, Chinese, Russian, Spanish, Ukrainian and French need the
-pack. While it is unavailable, the firmware uses English. The host tests (`pio test -e native_ui`)
+A refresh reads those glyphs through a small cache. German, Chinese, Russian, Spanish, Ukrainian, French, Italian, Korean, Dutch, Polish and Persian
+need the pack. While it is unavailable, the firmware uses English. The host tests (`pio test -e native_ui`)
 exercise the checked-in fonts and the glyph cache.

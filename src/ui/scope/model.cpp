@@ -22,6 +22,7 @@ void Model::reset() {
     spectrum_.windowCount=0;
 }
 void Model::clearHistory() {
+    if (storage_.persistence.phosphor()) dirty_ = true; // Redraw a held distribution after clearing trails.
     storage_.persistence.clear();
     std::memset(storage_.averageValid, 0, sizeof storage_.averageValid);
     for (auto &trace : storage_.peaks)
@@ -42,14 +43,20 @@ void Model::clear() {
 bool Model::configure(const Options &options) {
     if (!options.valid())
         return false;
-    if (!options_.sameTransform(options)) {
-        clearHistory();
-        reference_ = false;
+    // The waterfall's rows follow its own settings alone: a trace's scale, the held time/div or the
+    // persistence leave them (GitHub #571). Another view clears them with the trails.
+    if (options_.mode == Mode::Waterfall && options.mode == Mode::Waterfall) {
+        if (!options_.sameWaterfall(options)) clearHistory();
+    } else {
+        if (!options_.sameTransform(options)) {
+            clearHistory();
+            reference_ = false;
+        }
+        if (options_.persistenceMs != options.persistenceMs) clearHistory();
     }
     if (options_.peakHold != options.peakHold)
         for (auto &trace : storage_.peaks)
             trace.enabled = false;
-    if (options_.persistenceMs != options.persistenceMs) clearHistory();
     for (unsigned c = 0; c < 2; ++c)
         if (options_.densityHistoryMs(c) != options.densityHistoryMs(c))
             storage_.persistence.restartDensityClock(c); // The new rate starts with the next fade or record.
@@ -66,7 +73,8 @@ bool Model::configure(const Options &options) {
     if (spectrumCurrent()) updateSpectrumThd(); // A held FFT can show THD immediately.
     // Graded channels in a time view only (X-Y and the FFT keep their own drawing): a change clears.
     const bool time = options.mode == Mode::Time || options.mode == Mode::SpectrumOverlay;
-    storage_.persistence.grade(time ? uint8_t(options.channels[0].graded() | options.channels[1].graded() << 1) : 0);
+    storage_.persistence.grade(time ? uint8_t(options.channels[0].graded() | options.channels[1].graded() << 1) : 0,
+                               uint8_t(options.channels[0].phosphor() | options.channels[1].phosphor() << 1));
     dirty_ = true;
     return true;
 }
@@ -76,7 +84,6 @@ bool Model::project(const scope::FrameView &frame, unsigned width, unsigned heig
         clear();
         return false;
     }
-    const unsigned readoutWidth = width;
     const bool square = options_.usesSquareGrid();
     const auto area = PlotFrame::fit(int(width), int(height), square);
     width = unsigned(area.width); height = unsigned(area.height);
@@ -93,14 +100,19 @@ bool Model::project(const scope::FrameView &frame, unsigned width, unsigned heig
                  m.interleaveOffset != metadata_.interleaveOffset || m.interleaveMatch != metadata_.interleaveMatch ||
                  m.samplesPerSecond.numerator != metadata_.samplesPerSecond.numerator ||
                  m.samplesPerSecond.denominator != metadata_.samplesPerSecond.denominator;
+    const bool waterfallView = options_.mode == Mode::Waterfall;
+    bool waterfallContext = context || m.layout != metadata_.layout;
     for (unsigned c = 0; c < 2; ++c) {
         const auto &a = m.channels[c];
         const auto &b = metadata_.channels[c];
-        context = context || a.enabled != b.enabled || a.calibrated != b.calibrated ||
+        const bool channelContext = a.enabled != b.enabled || a.calibrated != b.calibrated ||
                 a.millivoltsPerDivision != b.millivoltsPerDivision || a.probeNumerator != b.probeNumerator ||
                 a.probeDenominator != b.probeDenominator || a.voltsPerCode != b.voltsPerCode ||
                 a.zeroCode != b.zeroCode || a.analogPosition != b.analogPosition || a.coupling != b.coupling;
+        context |= channelContext;
+        if (c == options_.spectrum.channel) waterfallContext |= channelContext || a.calibrationCrc != b.calibrationCrc;
     }
+    waterfallContext &= waterfallView;
     bool reset = context || width != viewport_.width || height != viewport_.height;
     const auto &edge = m.triggerEdge, &before = metadata_.triggerEdge; // What the crossing is found for (#34).
     const bool alignment = m.origin != metadata_.origin || m.layout != metadata_.layout ||
@@ -111,9 +123,9 @@ bool Model::project(const scope::FrameView &frame, unsigned width, unsigned heig
         (m.pretriggerKnown != metadata_.pretriggerKnown || (m.pretriggerKnown && m.pretrigger != metadata_.pretrigger));
     // The same frame re-read (origin, layout) or a full-rate window placed anew (its trigger) changes
     // the FFT's input: one calculation replaces the shown result. A plot geometry change does not.
-    const bool spectrumInput = fresh || context || fftMarkerChanged || m.origin != metadata_.origin || m.layout != metadata_.layout ||
+    const bool spectrumInput = fresh || context || waterfallContext || fftMarkerChanged || m.origin != metadata_.origin || m.layout != metadata_.layout ||
         (options_.spectrum.fullRate && (m.triggered != metadata_.triggered || m.triggerIndex != metadata_.triggerIndex));
-    if (!fresh && !dirty_ && !reset && !alignment && !fftMarkerChanged && readoutWidth_ == readoutWidth)
+    if (!fresh && !dirty_ && !reset && !alignment && !waterfallContext && !fftMarkerChanged)
         return true;
     if (!fresh && alignment)
         reset = true;
@@ -123,7 +135,10 @@ bool Model::project(const scope::FrameView &frame, unsigned width, unsigned heig
             storage_.persistence.clearDensity();
         densityEdge_ = edge;
     }
-    if (reset) {
+    if (waterfallView) {
+        if (waterfallContext) waterfall().clear();
+        else if (reset) waterfall().redraw();
+    } else if (reset) {
         clearHistory();
         reference_ = false;
     } else if (fresh && m.rolling) // Each Roll snapshot moves the samples under the columns: no frame average.
@@ -133,9 +148,14 @@ bool Model::project(const scope::FrameView &frame, unsigned width, unsigned heig
     // another trigger tag was reset above as any re-annotated frame.
     if (next.phased(m, options_))
         if (const uint32_t phase = TriggerPhase::before(frame, options_)) next.calculate(m, options_, width, height, phase);
+    // Records a few points apart move a panned window by a fraction of a pixel: the same view keeps
+    // the trigger marker's column through that (issue #526). Only the record's length may differ.
+    const bool keepMarker = valid_ && !dirty_ && next.width == viewport_.width && next.spanQ16 == viewport_.spanQ16 &&
+                            m.timebaseNs == metadata_.timebaseNs && m.samplesPerSecond.numerator == metadata_.samplesPerSecond.numerator &&
+                            m.samplesPerSecond.denominator == metadata_.samplesPerSecond.denominator;
     viewport_ = next;
-    readoutWidth_ = uint16_t(readoutWidth);
     metadata_ = m;
+    triggerX_ = int16_t(keepMarker ? viewport_.keptX(triggerPosition(), triggerX_) : viewport_.positionX(triggerPosition()));
     statistics_.sourceReads = statistics_.columns = 0;
     projectedDivisions_ = PlotFrame::verticalDivisions(square);
     for (unsigned c = 0; c < 2; ++c)
@@ -144,22 +164,23 @@ bool Model::project(const scope::FrameView &frame, unsigned width, unsigned heig
             return false;
         }
     spectrumDirty_ = spectrumDirty_ || spectrumInput;
+    storage_.persistence.resize(width,height); // Before any projection: a new size clears the waterfall too.
+    storage_.persistence.advance(now, options_.persistenceMs);
     if (fresh && held_) resetAdaptive(); // A record taken while held (Single) has no stream behind it.
     bool success = true;
     if (options_.mode == Mode::XY) success = projectXY(frame);
-    else if (options_.mode != Mode::Spectrum) success = projectTime(frame, fresh, now, cache);
-    if (options_.mode == Mode::Spectrum || options_.mode == Mode::SpectrumOverlay)
-        success = success && projectSpectrum(frame, spectrumDirty_, fresh && !context); // A repaint never counts twice.
-    storage_.persistence.resize(width,height);
-    storage_.persistence.advance(now, options_.persistenceMs);
+    else if (storage_.persistence.phosphor()) success = projectPhosphor(frame, fresh, now, cache);
+    else if (!options_.spectrumOnly()) success = projectTime(frame, fresh, now, cache);
+    if (options_.showsSpectrum())
+        success = success && projectSpectrum(frame, spectrumDirty_, fresh && !context && !waterfallContext);
     if (!success) {
         clear();
         return false;
     }
     positionOffsets_[0] = positionOffsets_[1] = 0;
     // Fresh records only: a repaint or a held view never counts again (GitHub #85).
-    if ((options_.persistenceMs || storage_.persistence.graded(0) || storage_.persistence.graded(1)) && fresh &&
-        options_.mode!=Mode::Spectrum) accumulate(now);
+    if ((options_.persistenceMs || storage_.persistence.accumulates()) && fresh &&
+        !options_.spectrumOnly()) accumulate(now);
     if (fresh) ++statistics_.frames;
     dirty_ = false;
     ++statistics_.projections;

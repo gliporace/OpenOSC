@@ -39,7 +39,7 @@ void ApplicationController::serviceMcuTemperature(uint32_t now) {
     const auto reading = mcuTemperature_.poll(now, enabled);
     if (meter.liveJunction(reading) && enabled && panel_ == Panel::Meter) {
         meterEditor_.mcuJunction(reading);
-        view_.properties(meterEditor_, navigator_);
+        view_.properties(meterMenu_, navigator_);
     }
 }
 
@@ -87,6 +87,7 @@ void ApplicationController::serviceMcuTemperature(uint32_t now) {
     // CDC engine Other while it lends it to the wireless link (takeCompanionSerial).
     scpi::Engine tmcEngine(tmcBackend, scpi::Engine::Transport::Usb), serialEngine(serialBackend, scpi::Engine::Transport::Usb);
     InstrumentUsb usb(tmcEngine,serialEngine); usb_ = &usb;
+    data_.frameHosts().attachWaveforms(usb);
 #ifdef OPENOSC_DIAG_MAILBOX
     // Diagnostic builds: the SWD mailbox, served through a backend of its own (local_control.hpp).
     InstrumentBackend localBackend(*this);
@@ -174,6 +175,7 @@ void ApplicationController::serviceMcuTemperature(uint32_t now) {
 #endif
         serviceRecovery(now);
         serviceFonts(now);
+        serviceSettingsHint(now);
         upload_.service();
         if (uiReady_) {
             view_.usbConnected(usb.connected());
@@ -194,6 +196,10 @@ void ApplicationController::serviceMcuTemperature(uint32_t now) {
         serviceCaptures(now);
         serviceMeterLog(now);
         serviceAwgFiles(now);
+        // Step the decoder before displayData() so a newly published ResultSet is handed to
+        // DecodeTable/DecodeStrip with its matching revision before render() draws (avoids a
+        // one-frame stale-revision flash where DecodeTable::draw() resets c.set to nullptr).
+        if (prefs_.scope.decoder.enabled && !shots_.busy()) serviceDecoder(now);
         if (uiReady_ && !shots_.busy()) {
             const uint32_t start = DWT->CYCCNT;
             displayData(now);
@@ -240,7 +246,6 @@ void ApplicationController::serviceMcuTemperature(uint32_t now) {
                 if (prefs_.scope.decoder.enabled && data_.frameHosts().demanding(now)) feedDecoder();
                 else data_.skipScopeDisplayFrame();
             }
-            if (prefs_.scope.decoder.enabled) serviceDecoder(now); // After input, USB and the instruments (plan §5.2).
             serviceDecoderCsv(now); // A file being saved: one bounded slice; nothing when none is.
             store(now);
             if (uiReady_) {
@@ -295,6 +300,7 @@ void ApplicationController::applyPreferences() {
     applyUsbController(Board::milliseconds()); // Reload settings JSON: only a changed mode.
     // Only the hold mode and its parameters: a cycle or snapshot never comes back by itself.
     if (data_.meter().holdCycle().settings() != prefs_.meter.hold) data_.configureMeterHold(prefs_.meter.hold);
+    releaseKeptTrend(); // A view rebuild follows.
     data_.meter().trendSpan(prefs_.meter.trendSpan); // Unchanged: nothing re-bucketed.
     idle_.configure(prefs_.idle,Board::milliseconds());
     battery_.trim(prefs_.batteryGainPermille, prefs_.batteryOffsetMv);
@@ -315,6 +321,7 @@ void ApplicationController::applyPreferences() {
     dataRefresh_=true;
 }
 bool ApplicationController::selectLanguage(uint8_t language) {
+    releaseKeptTrend(); // Before the font cache takes the GUI heap.
     if (!fonts::ExternalFonts::needs(language)) { // English: its cache's GUI heap back, the verified map kept.
         fonts::ExternalFonts::release();
         return i18n::select(language);
@@ -379,22 +386,26 @@ void ApplicationController::onKeys(const KeyEvents& events, uint32_t now) {
     }
     if (panel_ == Panel::Confirmation) { confirmationKeys(keys,now); return; }
     if (panel_ == Panel::Images) {
-        if (events.longPress&Keypad::Menu) { closeImages(); settingsMenu_.open(); navigator_.reset(); showSettings(); }
+        if (events.longPress&Keypad::Menu) { closeImages(); openSettings(); }
         else if ((events.longPress&Keypad::HoldSave) && !imageReader_.busy() && !images_.clearing()) {
             startScreenshot(now);
         } else imageKeys(keys,now);
         return;
     }
     if (panel_ == Panel::Captures) { // As the screenshots' list: every key but the MENU and HOLD holds.
-        if (events.longPress&Keypad::Menu) { leaveCaptures(now); settingsMenu_.open(); navigator_.reset(); showSettings(); }
+        if (events.longPress&Keypad::Menu) { leaveCaptures(now); openSettings(); }
         else if ((events.longPress&Keypad::HoldSave) && !(captures_ && captures_->clearing())) startScreenshot(now);
         else captureKeys(keys,now);
         return;
     }
     // The saved DMM sessions take every key but MODE, the MENU hold (Settings) and the HOLD hold (a
     // screenshot of the trend), which act as anywhere; leaving drops the browser (serviceMeterLog).
-    if (panel_ == Panel::Sessions && !((events.shortPress | events.longPress) & Keypad::Mode) &&
-        !(events.longPress & (Keypad::Menu | Keypad::HoldSave))) { sessionKeys(events, keys, now); return; }
+    if (panel_ == Panel::Sessions) {
+        const bool leave = ((events.shortPress | events.longPress) & Keypad::Mode) ||
+                           (events.longPress & (Keypad::Menu | Keypad::HoldSave));
+        // F4 explicitly stops a clear and reports its progress. Never silently abandon a partial clear.
+        if (logsClearing() || !leave) { sessionKeys(events, keys, now); return; }
+    }
     if ((events.shortPress | events.longPress) & Keypad::Mode) {
         const auto target = events.shortPress & Keypad::Mode ? nextMode(state_.mode) : heldMode(state_.mode);
         if (selectMode(target, now) == ModeChange::Refused) view_.notify(Tooltip::Critical, tr(TextId::MsgCannotSwitchMeasurementHardware),now);
@@ -402,17 +413,15 @@ void ApplicationController::onKeys(const KeyEvents& events, uint32_t now) {
     }
     if ((events.longPress & Keypad::Menu) && !state_.settingsOpen) {
         if (!cancelAuto(now)) return;
-        panel_ = Panel::None;
-        state_.settingsOpen = true;
-        settingsMenu_.open();
-        navigator_.reset();
-        showSettings();
+        openSettings();
     } else if (events.longPress & Keypad::HoldSave) {
         startScreenshot(now);
     } else if (scopeHoldKeys(events.longPress, now)) {
         // F1-F4 held on the Scope waveform screen; a hold never also gives its tap (KeyGestures).
     } else if (state_.settingsOpen) settingsKeys(keys, now);
-    else panelKeys(keys, now, !(events.repeat & (Keypad::Up | Keypad::Down | Keypad::Left | Keypad::Right)),
+    else if ((events.shortPress & Keypad::F3) && settingsFromMenu()) {
+        // The Scope's and the DMM's menus: F3 Settings, Back at its root returns to that menu's row.
+    } else panelKeys(keys, now, !(events.repeat & (Keypad::Up | Keypad::Down | Keypad::Left | Keypad::Right)),
                    events.repeat & ~events.shortPress);
 }
 void ApplicationController::changed(uint32_t) { saves_.settingsChanged(); }

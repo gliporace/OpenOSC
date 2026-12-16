@@ -14,7 +14,7 @@ void step(uint16_t &permille, int pixels, unsigned span) {
 }
 } // namespace
 bool CursorControl::available(const Options &options) {
-    return options.mode != Mode::XY && (options.cursors.time || options.cursors.voltage);
+    return options.mode != Mode::XY && options.mode != Mode::Waterfall && (options.cursors.time || options.cursors.voltage);
 }
 void CursorControl::cycleMode(CursorOptions &c, int direction) {
     const int mode = (int(c.time) | int(c.voltage) << 1) + (direction < 0 ? -1 : 1);
@@ -29,20 +29,22 @@ const char *CursorControl::lineName(CursorLine line, bool spectrum) {
     default: return "";
     }
 }
-void CursorControl::enter(const CursorOptions &c) {
-    line_ = c.time ? CursorLine::TimeA : c.voltage ? CursorLine::LevelA : CursorLine::None;
+CursorLine CursorControl::first(const CursorOptions &c) {
+    return c.time ? CursorLine::TimeA : c.voltage ? CursorLine::LevelA : CursorLine::None;
 }
+CursorLine CursorControl::following(CursorLine line, const CursorOptions &c) {
+    if (line == CursorLine::None) return first(c);
+    for (unsigned i = 0; i < 4; ++i) {
+        line = line == CursorLine::LevelB ? CursorLine::TimeA : CursorLine(unsigned(line) + 1);
+        if (shown(line, c)) return line;
+    }
+    return CursorLine::None;
+}
+void CursorControl::enter(const CursorOptions &c) { line_ = first(c); }
 void CursorControl::sync(const CursorOptions &c) {
     if (!shown(line_, c)) enter(c);
 }
-void CursorControl::next(const CursorOptions &c) {
-    if (line_ == CursorLine::None) { enter(c); return; }
-    for (unsigned i = 0; i < 4; ++i) {
-        line_ = line_ == CursorLine::LevelB ? CursorLine::TimeA : CursorLine(unsigned(line_) + 1);
-        if (shown(line_, c)) return;
-    }
-    line_ = CursorLine::None;
-}
+void CursorControl::next(const CursorOptions &c) { line_ = following(line_, c); }
 bool CursorControl::move(CursorOptions &c, int horizontal, int vertical, bool fine, unsigned width, unsigned height) const {
     if (width < 2 || height < 2 || !shown(line_, c)) return false;
     const auto before = c;

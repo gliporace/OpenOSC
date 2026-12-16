@@ -61,8 +61,10 @@ __attribute__((noinline)) void Painter::queueTrace(const Trace &trace, uint32_t 
     Path extrema(layer_, origin, color, opacity, width, model_.statistics());
     traceGeometry(trace, model_.viewport().width, style, center, path, extrema);
 }
-void Painter::xy(const Point *points, unsigned count, uint32_t color, uint8_t opacity, unsigned width,
-                 Style style) {
+// Out of line: its path buffer stays off WaveformWidget::draw's frame, which the spectrum's queued
+// trace and a draw wait run under.
+__attribute__((noinline)) void Painter::xy(const Point *points, unsigned count, uint32_t color, uint8_t opacity,
+                                           unsigned width, Style style) {
     if (!opacity)
         return;
     Path path(layer_, area_, color, opacity, width, model_.statistics());
@@ -108,6 +110,6 @@ void Painter::traces() {
     if (model_.hasReference())
         text("REF", model_.viewport().width - 28, 3, palette_.reference, 28);
     if (o.averaging > 1)
-        text("AVG", 8, model_.viewport().height - 14, palette_.readout, 30);
+        text("AVG", 8, model_.viewport().height - 14 - bottomInset_, palette_.readout, 30);
 }
 } // namespace openosc::plot

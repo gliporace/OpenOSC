@@ -64,7 +64,7 @@ struct MenuRow {
     char text[64] = "";
 };
 // The protocol's SCPI name (DECode:PROTocol, DECode:RESult?): OFF, UART, I2C, SPI, LIN, CAN, RS232,
-// RS485, DMX512, ONEWIRE, MODBUS, WS2812, IR, MDIO, MAVLINK, SBUS, CRSF, DSHOT. CANFD is an alias of CAN.
+// RS485, DMX512, ONEWIRE, MODBUS, WS2812, IR, MDIO, MAVLINK, SBUS, CRSF, DSHOT, DCF77, SDI12, SMBUS, SWD. CANFD is an alias of CAN.
 const char *decodeProtocolName(decoding::Protocol protocol);
 // Called only by the foreground dispatcher. A frame remains leased until releaseFrame().
 class Backend {
@@ -100,6 +100,7 @@ public:
     // any claim on records it has not read yet go.
     virtual void endSession() { releaseFrame(); }
     virtual const dmm::Result &meter() const = 0;
+    virtual dmm::Function meterFunction() const { return dmm::Functions::identify(meter()); }
     virtual DataStatus meterStatus() const = 0;
     virtual bool selectFunction(dmm::Function) = 0;
     virtual dmm::TemperatureSettings meterTemperature() const { return {}; }
@@ -188,6 +189,10 @@ public:
     // settings change) and the resolved format (LONG, COMPACT, AMBIGUOUS; INVALID without a record).
     struct FactoryRecordReading { const char *policy = "AUTO", *format = "INVALID"; };
     virtual bool factoryRecordFormat(FactoryRecordReading &) const { return false; }
+    // Loaded profiles, independent of the last calibration run. Keep the stored factor even when disabled.
+    struct CalibrationGain { float factor = 1; bool enabled = false; };
+    virtual bool calibrationGain(unsigned, unsigned, CalibrationGain &) const { return false; }
+    virtual const char *calibrationZero() const { return nullptr; } // HARD, SOFT or FACT.
     // SYST:CAL (fork, docs/SCPI_DESKTOP.md): the menu's scope calibrations without its confirmation.
     // calibrate: 0 or the SCPI error (-221 refused now, -222 a gain span outside 40..110 codes).
     enum class Calibration : uint8_t { None, HardwareZero, SoftwareZero, Gain, Interleave };
@@ -224,6 +229,10 @@ public:
     virtual bool counter(unsigned,scope::CounterReading &) const { return false; }
     // Analyze > Measurements > Short window f/T (GitHub #171): WAV:MEAS? applies it as the readouts do.
     virtual bool shortWindowCounter() const { return false; }
+    // The active Scope plot's columns as its last projection laid them out (the square grid's fitted
+    // width and the compact layouts included), from the plot model, never from LVGL; 0 while none is
+    // known. WAV:MEAS? SCReen reduces its window to them.
+    virtual unsigned screenColumns() const { return 0; }
     // SYST:POW:TIM, SYST:DISP:TIM/DIM: the Settings menu's idle choices, saved as it saves them (0 or the error).
     virtual bool idleSettings(IdleSettings &) const { return false; }
     virtual int setIdle(const IdleSettings &) { return -241; }

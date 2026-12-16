@@ -22,7 +22,7 @@ Use 3.3 V logic. Connect the SuperMini's 3V3 pin directly to the instrument's VD
 
 On both SuperMini targets, **GPIO1** provides an active-high 3.3 V PWM signal for an optional buzzer driver. Connect it to a suitable driver input, such as the optocoupler input used for the ZT706S bench. The instrument sends notes and rests over the same GPIO link. [Wireless buzzer commands](../../docs/SCPI_DESKTOP.md#wireless-module-commands)
 
-On ZT703S, **Measurement → Diode tones** signals a short with a steady tone up to 0.100 V. It gives two beeps from 0.101 to 0.449 V and one from 0.450 to 0.900 V. These forward-voltage bands are approximate. The steady tone requires module firmware that supports holding it, and the module stops it if the instrument stops renewing it.
+On ZT703S, **Measurement → Alerts → Diode tones** signals a short with a steady tone up to 0.100 V. It gives two beeps from 0.101 to 0.449 V and one from 0.450 to 0.900 V. These forward-voltage bands are approximate. The steady tone requires module firmware that supports holding it, and the module stops it if the instrument stops renewing it.
 
 Disconnect the SWD debug probe before enabling the companion. Restart the instrument with the probe disconnected if the menu still reports an attached debugger. The instrument returns the pins to SWD when the link closes. The companion leaves its TX pin as an input before the handshake and during sleep. Disconnect the companion from the SWD pins when debugging or programming the STM32 over SWD.
 
@@ -72,18 +72,18 @@ Build the matching STM32 firmware with `pio run -e firmware` for the ZT703S or `
 ## Use from the instrument
 
 1. Open the main Settings menu by holding **MENU**. Open **Wireless Module** and select **Power** to wake the board.
-2. Select **Wi-Fi mode → Access point** to start the protected `OpenOSC-xxxxxx` network. Its suffix is the last six hexadecimal digits of the module's Wi-Fi MAC address. The **Network**, **IPv4 address** and **AP password** rows show the connection details. After installing the full USB image, join with password `12345678`. Updates through the web admin retain the saved AP password. Open `http://openosc.local/` if the captive portal does not open automatically. The web admin opens without a login.
+2. Select **Wi-Fi mode → Access point** to start the protected `OpenOSC-xxxxxx` network. Its suffix is the last six hexadecimal digits of the module's Wi-Fi MAC address. The **Network**, **IPv4 address** and **Wi-Fi options → AP password** rows show the connection details. After installing the full USB image, join with password `12345678`. Updates through the web admin retain the saved AP password. Open `http://openosc.local/` if the captive portal does not open automatically. The web admin opens without a login.
 3. To join an existing 2.4 GHz network, use **Find Wi-Fi networks**, select the network, enter the password and select **Connect**. The password opens a keyboard: the arrows move the frame, **MENU** types the framed key, **F1** shifts, **F2** switches to the symbols, **F3** deletes the last character and **F4** goes back to the networks. The field shows the last character typed and hides the others. The same STA setup is available in the web admin page. In **Station** mode the module automatically retries the saved network if the connection drops.
-4. Once the Wi-Fi module has valid time and the instrument's clock is unset, the instrument fetches the companion's clock automatically, retrying every 5 seconds until it succeeds. **Sync time** fetches it on demand. The companion gets network time in Station mode. In AP mode, the admin page can set the companion clock from a browser. The instrument displays UTC and local time and uses the local time for new FAT file timestamps for the current boot. **Time zone** (between **Sync time** and **UTC**) sets the fixed offset from UTC, from UTC-12:00 to UTC+14:00 including the half- and quarter-hour zones. It is an instrument setting: it works with the module off, is saved in `settings.json` as `utc_offset_minutes` and survives restarts. There is no automatic daylight saving: change the offset when the clocks change.
+4. Once the Wi-Fi module has valid time and the instrument's clock is unset, the instrument fetches the companion's clock automatically, retrying every 5 seconds until it succeeds. **Time → Sync time** fetches it on demand. The companion gets network time in Station mode. In AP mode, the admin page can set the companion clock from a browser. The instrument displays UTC and local time and uses the local time for new FAT file timestamps for the current boot. **Time → Time zone** sets the fixed offset from UTC, from UTC-12:00 to UTC+14:00 including the half- and quarter-hour zones. It is an instrument setting: it works with the module off, is saved in `settings.json` as `utc_offset_minutes` and survives restarts. There is no automatic daylight saving: change the offset when the clocks change.
 5. **Sleep when idle** offers Never, 1, 5, 15 or 30 minutes. The default is 15 minutes, and the module keeps any previously saved choice. The countdown restarts after the last client disconnects or after an action in the Wireless Module menu. Devices joined to the access point, Bluetooth LE links, and open SCPI and web administration connections keep the module awake. In Station mode, the router provides network access and the timer follows connections to the instrument. Select **Power** again to disconnect clients, turn off both radios and enter deep sleep. The instrument reports **No reply** if it cannot confirm the sleep request. With Development Mode off, the ESP waits in deep sleep for the instrument on power-up.
 
 The `openosc.local` address uses multicast DNS and works in both AP and Station modes from the same local network. If the client cannot resolve `.local` names or another instrument is using that name, open `http://192.168.4.1/` in AP mode or use the **IPv4 address** shown on the instrument in Station mode.
 
-Use **Save AP password** in the web admin to choose an 8–63 character WPA2 password. An active Access point restarts with the new password. Upgrade ESP Recovery before changing the password to keep browser updates on the same network. The AP password, Wi-Fi transmit-power limit, station credentials, Wi-Fi SCPI preference and inactivity timeout are stored on the ESP. With Development Mode off, Wi-Fi and Bluetooth start with their radios off after the STM32 wakes the companion. The instrument then re-applies the remembered Wi-Fi mode, as described in [Startup and status bar](#startup-and-status-bar).
+Use **Save AP password** in the web admin to choose an 8–63 character WPA2 password. An active Access point restarts with the new password. Upgrade ESP Recovery before changing the password to keep browser updates on the same network. The AP password, Wi-Fi transmit-power limit, station credentials, Wi-Fi SCPI and Bluetooth LE choices and inactivity timeout are stored on the ESP. Bluetooth LE stays off until it is first turned on from the instrument or the web admin. With Development Mode off, Wi-Fi and Bluetooth start with their radios off after the STM32 wakes the companion. When the GPIO link is up, the module turns Bluetooth LE back on if it was last turned on, and the instrument re-applies the remembered Wi-Fi mode, as described in [Startup and status bar](#startup-and-status-bar).
 
 ### Startup and status bar
 
-The instrument remembers a successful **Power** on and a selected **Power** off in **Wireless Module**. It also remembers the last **Wi-Fi mode** confirmed by the module after a selection or a network join from the instrument. If the module was left on, the instrument wakes it at startup and re-applies that Wi-Fi mode once the link is up. A module that has already brought up Wi-Fi, such as after wireless SWD, keeps its active network. Idle sleep and web-admin changes leave the instrument's startup settings in place. Bluetooth LE and the other module settings stay stored on the ESP. The instrument keeps this state in `settings.json` as `companion.power`, `companion.wifi_mode` (`off`, `station` or `access_point`) and `companion.installed`. It writes only the fields that differ from their defaults (off, off, no module).
+The instrument remembers a successful **Power** on and a selected **Power** off in **Wireless Module**. It also remembers the last **Wi-Fi mode** confirmed by the module after a selection or a network join from the instrument. If the module was left on, the instrument wakes it at startup and re-applies that Wi-Fi mode once the link is up. A module that has already brought up Wi-Fi, such as after wireless SWD, keeps its active network. Idle sleep and web-admin changes leave the instrument's startup settings in place. The ESP keeps Bluetooth LE and the other module settings and restores Bluetooth LE when the link is up. The instrument keeps this state in `settings.json` as `companion.power`, `companion.wifi_mode` (`off`, `station` or `access_point`) and `companion.installed`. It writes only the fields that differ from their defaults (off, off, no module).
 
 The status bar shows a Wi-Fi indicator after a module has connected. The indicator sits left of the battery, or left of the profile icon when that is shown:
 
@@ -95,11 +95,11 @@ If a manual start gets no answer from a module that has yet to respond this boot
 
 ### Development Mode
 
-On an RDP0 instrument, turn on **Development Mode** in **Settings → Wireless Module** or in **Services** in the web admin. Both firmwares must support the setting and the web control requires a current RDP0 confirmation from the instrument.
+On an RDP0 instrument, turn on **Development Mode** in **Settings → Wireless Module → Development** or in **Services** in the web admin. Both firmwares must support the setting and the web control requires a current RDP0 confirmation from the instrument.
 
 Development Mode starts Wi-Fi when the module powers up. The module joins the saved station network, or starts its access point if no station network is saved. It skips idle sleep, ignores Power Off in the Wireless Module menu and keeps the web admin available during STM32 restarts. The STM32 link still provides SCPI and file access. Use **Power** to reconnect that link after an instrument restart. Turn off **Development Mode** to restore manual and idle sleep. This setting is off by default and is stored on the module.
 
-With Development Mode on, use **Services → Start Wireless SWD** in the web admin when the instrument is in Recovery or the GPIO link is disconnected. The companion checks the STM32 readout protection before opening TCP port 4441. If the GPIO link is active, use **Wireless SWD** in the instrument menu to hand over the pins.
+With Development Mode on, use **Services → Start Wireless SWD** in the web admin when the instrument is in Recovery or the GPIO link is disconnected. The companion checks the STM32 readout protection before opening TCP port 4441. If the GPIO link is active, use **Development → Wireless SWD** in the Wireless Module menu to hand over the pins.
 
 ## Browse instrument files
 
@@ -125,6 +125,9 @@ root. The script uses the standard Python library to download the official
 [OpenOSC Panel](https://github.com/Fyfar/openosc-panel) release asset from
 <https://github.com/Fyfar/openosc-panel/releases/latest/download/openosc-panel.html.gz> and stages it as
 `build/esp32c3/panel/openosc-panel.html.gz` and `build/esp32s3/panel/openosc-panel.html.gz`. Panel releases have included this asset since v0.31.0.
+For Panel v0.48.0 and v0.49.0, the build adds [menu styles](panel_menu.css) to the official bundles identified by SHA-256.
+The toolbar wraps on narrow screens. Browsers with native popovers but no CSS anchor positioning show menus in the center of the screen.
+The compressed bundle can be up to 256 KiB (262,144 bytes) on either chip.
 Add `--panel-tag v0.31.0` to embed a specific release.
 The build needs no Node.js, npm or local Panel checkout. The images are written under
 `build/esp32c3/panel/` and `build/esp32s3/panel/`, and both release ZIPs contain the Panel build.
@@ -145,10 +148,10 @@ Remote access keeps Wi-Fi awake while the instrument is on in Station mode. It s
 
 ## SCPI over Wi-Fi and Bluetooth LE
 
-- Enable **Wi-Fi SCPI**, then connect to the displayed IPv4 address on TCP port **5025**. Use a raw socket (VISA resource `TCPIP0::<address>::5025::SOCKET`) and newline-terminated commands such as `*IDN?\n`. The AP and STA modes both support this socket. Use it on a trusted network. The raw SCPI socket itself uses plain TCP.
-- Enable **Bluetooth LE** and use the **BLE PIN** on the instrument to pair. The service uses the Nordic UART Service UUIDs. The PC bridge below exposes it to the same raw SCPI clients on the local PC. ESP32-C3 and ESP32-S3 provide Bluetooth LE. [Espressif BLE guide](https://docs.espressif.com/projects/esp-idf/en/v5.5/esp32c3/api-guides/ble/overview.html)
+- Enable **Wi-Fi options → Wi-Fi SCPI**, then connect to the displayed IPv4 address on TCP port **5025**. Use a raw socket (VISA resource `TCPIP0::<address>::5025::SOCKET`) and newline-terminated commands such as `*IDN?\n`. The AP and STA modes both support this socket. Use it on a trusted network. The raw SCPI socket itself uses plain TCP.
+- Open **Bluetooth**, enable **Bluetooth LE** and use the **BLE PIN** on the instrument to pair. The service uses the Nordic UART Service UUIDs. The PC bridge below exposes it to the same raw SCPI clients on the local PC. ESP32-C3 and ESP32-S3 provide Bluetooth LE. [Espressif BLE guide](https://docs.espressif.com/projects/esp-idf/en/v5.5/esp32c3/api-guides/ble/overview.html)
 
-A paired computer or phone reconnects without the PIN. If you forget the module on that device, the module keeps its copy of the pairing. To pair it again, turn **Bluetooth LE** off and back on in **Settings → Wireless Module** on the instrument, then pair within one minute using the **BLE PIN**. Each Off → On in that menu allows one attempt to replace an existing pairing.
+A paired computer or phone reconnects without the PIN. If you forget the module on that device, the module keeps its copy of the pairing. To pair it again, turn **Bluetooth LE** off and back on in **Settings → Wireless Module** on the instrument, then pair within one minute using the **BLE PIN**. Each Off → On in that menu allows one attempt to replace an existing pairing. Turning Bluetooth LE on in the web admin, or its automatic return after sleep or an instrument restart, keeps the existing pairings.
 
 If the BLE stack fails to queue notifications for five seconds, the module closes the BLE connection and releases the SCPI session. Reconnect to start a new session.
 
@@ -183,7 +186,7 @@ When a hosted page connects to the module, the browser may prompt for local netw
 
 OpenOCD and GDB can halt and resume the CPU, read and write memory and registers, set breakpoints, reset the STM32 through SWD, and program and verify flash. Disconnect any separate wired debug probe before enabling the companion.
 
-1. Press **HOLD** if a scope capture is running. Wake the companion in **Settings → Wireless Module**, bring up Wi-Fi or enable **Bluetooth LE**, then select **Wireless SWD**. The instrument hands SWCLK and SWDIO over to the probe. In Development Mode, the web admin can also start the probe when the GPIO link is disconnected. SCPI and web administration are suspended while SWD owns the pins.
+1. Press **HOLD** if a scope capture is running. Wake the companion in **Settings → Wireless Module**, bring up Wi-Fi or enable **Bluetooth LE**, then select **Development → Wireless SWD**. The instrument hands SWCLK and SWDIO over to the probe. In Development Mode, the web admin can also start the probe when the GPIO link is disconnected. SCPI and web administration are suspended while SWD owns the pins.
 2. Use OpenOCD with the **CMSIS-DAP TCP** backend. Stock OpenOCD 0.12.0 predates this backend. For a read-only connection check over Wi-Fi, use the address shown on the instrument:
 
    ```sh
@@ -212,6 +215,24 @@ After detaching a standalone probe, the ESP returns to deep sleep until the inst
 The two-wire connection supports software reset through SWD. For hardware reset or connect-under-reset, wire **GPIO6** on the SuperMini to **NRST** on the target. GPIO6 is open drain. With the wire installed, add `-c 'reset_config srst_only srst_nogate connect_assert_srst'` to the OpenOCD command.
 
 [Arm CMSIS-DAP commands](https://arm-software.github.io/CMSIS-DAP/latest/group__DAP__Commands__gr.html) · [OpenOCD debug adapter configuration](https://openocd.org/doc/html/Debug-Adapter-Configuration.html)
+
+## Web interface language
+
+The module's web pages are English. They translate themselves in the browser into the language chosen with the
+selector in the page header, or into the language of the browser until a language has been chosen. The module
+keeps the choice in its flash (NVS), so it applies in every browser and survives a restart. Pages that Recovery serves
+stay English.
+
+Available: English, Deutsch, Español, Français, Italiano, Русский, Українська and 简体中文 (`zh-CN`). A browser that asks for any
+Chinese (`zh`, also `zh-TW`) gets the Simplified Chinese pages.
+
+Each language is a dictionary in `main/i18n_<lang>.hpp`. A key is the English text of the page, a value is its
+translation, and `{name}` marks a value that the page inserts. `{chip}` stands for the chip name (ESP32-C3 or ESP32-S3). A text without an entry stays English.
+Texts of files and folders on the instrument are never translated.
+
+To add a language, copy `main/i18n_de.hpp` to `main/i18n_<lang>.hpp`, translate the values and add the language
+to `Languages` in `main/i18n.hpp`. `python3 check_web_i18n.py` reports keys that no longer occur in the sources, entries whose
+placeholders differ from their key and page texts that have no entry.
 
 ## Update the module over Wi-Fi
 

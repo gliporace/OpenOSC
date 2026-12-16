@@ -29,6 +29,7 @@ private:
     static int event(ble_gap_event *, void *);
     static int access(uint16_t, uint16_t, ble_gatt_access_ctxt *, void *);
     void advertise();
+    void queueAdvertising();
     void connectBridge(uint16_t handle);
     void unsubscribe(uint16_t handle);
     void connectionEnded(uint16_t handle);
@@ -50,6 +51,7 @@ private:
     SignalMedian<5> rssiReadings_; // On the NimBLE host task only.
     uint32_t lastRssiAt_ = 0;      // nowMs() of the last valid reading; on the NimBLE host task only.
     ble_npl_callout rssiTimer_{};
+    ble_npl_event advertiseEvent_{};
     uint16_t notify_ = 0;
     uint8_t address_ = 0;
     uint32_t passkey_ = 0;

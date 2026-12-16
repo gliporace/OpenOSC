@@ -59,5 +59,5 @@ private:
     [[gnu::noinline]] void readouts(lv_layer_t *layer) const;
     [[gnu::noinline]] void trend(lv_layer_t *layer) const;
 };
-FlutterView &flutterView(); // The firmware's one view, in ITCM.
+FlutterView &flutterView(); // The firmware's one view, built on first use.
 } // namespace openosc::ui

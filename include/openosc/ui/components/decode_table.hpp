@@ -1,4 +1,5 @@
 #pragma once
+#include "openosc/decode/table_history.hpp"
 #include "openosc/decode/table_text.hpp"
 #include "openosc/settings/theme.hpp"
 #include "openosc/ui/screens/screen_layout.hpp"
@@ -14,7 +15,9 @@ namespace openosc::ui {
 // It draws the published result it is shown through TableText at draw time, and only while that set
 // is still the owner's published one at the same revision (a publish or clear since show(): nothing
 // drawn until the next show, never another record's events) and keeps no text of its own but the info row. A change of the info
-// row redraws only that row; the same content draws nothing.
+// row redraws only that row; the same content draws nothing. With a history (the live RS-485 Table, GitHub #477) the rows of
+// earlier records come first, muted and never selected, and a line when the newest burst was cut by its record, then the
+// result's rows (or why it has none): the newest stay in view.
 class DecodeTable {
 public:
     struct Content {
@@ -24,7 +27,9 @@ public:
         unsigned selected = 0;
         const char *empty = "";                   // A static text: why there is no event.
         const decoding::Settings *settings = nullptr; // Detail's thresholds and formats (the job's, in force).
+        const decoding::TableHistory *history = nullptr; // Rows of earlier records above the result's (nullptr: none).
         bool detail = false;
+        uint8_t historyVersion = 0;               // TableHistory::version of it.
         unsigned detailLine = 0;                  // Detail: its first line shown.
     };
     void create(lv_obj_t *parent);
@@ -35,7 +40,7 @@ public:
     bool visible() const { return object_ && !lv_obj_is_hidden(object_); }
     unsigned rows() const { return rows_.events; }
     const DecoderTableRows &layout() const { return rows_; }
-    unsigned first() const { return first_; } // The event in the first row.
+    unsigned first() const { return first_; } // The line in the first row (history rows first).
     const char *info() const { return info_; }
     lv_obj_t *object() const { return object_; }
     static constexpr int TextX = 2; // Plan §4.2: 2 px either side of a full row.
@@ -50,6 +55,7 @@ private:
     unsigned first_ = 0;
     DecoderTableRows rows_;
     bool drawn_ = false; // The content above is on screen (a new place or theme: drawn again).
+    bool ascii_ = false;
     uint32_t foreground_ = 0xFFFFFF, background_ = 0, muted_ = 0x808080, panel_ = 0, warning_ = 0xfbbf24;
 };
 } // namespace openosc::ui

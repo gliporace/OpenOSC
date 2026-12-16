@@ -16,6 +16,7 @@ Build (PlatformIO; toolchain is pinned in `platformio.ini`):
 ```sh
 pio run                               # all four envs: recovery, firmware, zt706s_recovery, zt706s_firmware
 pio run -e recovery -e firmware       # ZT703S only
+OPENOSC_RELEASE_LANGUAGE=it pio run   # English + one language, as releases are built (see below)
 python3 scripts/build_firmware.py     # stage release assets in build/releases/vX.Y.Z/ (version from VERSION)
 ```
 
@@ -84,7 +85,11 @@ i18n) is what the host tests compile — keep it free of HAL dependencies.
 - The firmware links newlib-nano (`--specs=nano.specs`): `printf`/`snprintf` have no `%f`/`%e`/`%g` and print
   nothing for them. Format floating-point values with `Decimal::fixed` / `Decimal::number`
   (`include/openosc/data/decimal.hpp`). Host tests and `scripts/test_ui_screens.py` use glibc, so they won't catch it.
-- `pio run` must build all four environments without new warnings.
+- Builds must succeed for all four environments without new warnings. Since upstream's 13 languages, the
+  default image (every language) overflows Flash even on upstream: build the application with
+  `OPENOSC_RELEASE_LANGUAGE=<code>` (or `OPENOSC_LANGUAGES=<codes>`), as `scripts/build_firmware.py` does.
+- ITCM is full (the analysis slot shared by Bode and the wow and flutter meter, the decoder workspace, Glow,
+  the DMM session recorder): new static buffers belong in DTCM `.bss` (keep 48 KiB of stack) or AXI.
 - Do not modify `vendor/` except to update a third-party component as a whole.
 - Update README when behaviour or installation changes; user docs also live in the GitHub wiki and `docs/`.
 - `private/` (and `private/private.ini`, an optional extra PIO config) is gitignored.

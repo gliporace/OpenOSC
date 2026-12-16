@@ -54,6 +54,7 @@ public:
     void clearReference();
     void clearHistory();
     void inlineScales(bool enabled) { inlineScales_ = enabled; }
+    void bottomInset(uint8_t height);
     // The plot inside the object (PlotFrame margins), in screen coordinates.
     lv_area_t plotArea() const;
     // Columns reduced ahead of the projection (ColumnCache); used when they match the frame.
@@ -69,6 +70,8 @@ private:
     void placeLabels();
     void sizeNote();
     void triggerMark(plot::TriggerMark mark); // Repaints the right margin when it changes.
+    // A waterfall's new rows and its sweep marker alone (GitHub #571); false: repaint everything.
+    bool invalidateRows(const plot::WaterfallHistory::Change &change);
     lv_obj_t *object_ = nullptr, *note_ = nullptr, *counter_ = nullptr;
     plot::Model model_;
     plot::Palette palette_;
@@ -76,6 +79,7 @@ private:
     bool pulsing_ = false; // A pulse in progress since pulseAt_.
     plot::TriggerMark triggerMark_;
     bool held_ = false, inlineScales_ = true;
+    uint8_t bottomInset_ = 0;
     const plot::ColumnCache *cache_ = nullptr;
 };
 } // namespace openosc

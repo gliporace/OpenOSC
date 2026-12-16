@@ -48,7 +48,9 @@ void ScreenHost::statusX(int x) {
     statusX_ = x; statusRight_ = statusX_ + statusWidth_;
     if (root_) placeStatus();
 }
-void ScreenHost::placeStatus() { lv_obj_set_pos(elements_.get(ElementId::Status), statusX_, 1); }
+void ScreenHost::placeStatus() {
+    lv_obj_set_pos(elements_.get(ElementId::Status), statusX_, mode_ == MeasurementMode::Oscilloscope ? 0 : 1);
+}
 ScreenHost::Shell ScreenHost::shell() const {
     Shell shell;
     if (!root_ || !active_) return shell;
@@ -100,7 +102,6 @@ void ScreenHost::build(lv_obj_t *parent, const Theme &theme) {
     lv_obj_set_parent(pill, chrome_);
     lv_obj_set_style_pad_hor(pill, StatusBarLayout::PillPadding, 0);
     lv_obj_set_style_max_width(pill, StatusBarLayout::MaximumStatus, 0); // Clipped before the FPS column.
-    lv_obj_set_style_pad_top(pill, 2, 0); // Centres the capitals on the bar's axis, y=10.
     lv_obj_set_style_radius(pill, StatusBarLayout::PillRadius, 0);
     lv_obj_set_style_bg_opa(pill, LV_OPA_COVER, 0);
     tone_ = StatusTone(255);
@@ -152,7 +153,10 @@ void ScreenHost::activate(MeasurementMode mode) {
     lv_obj_remove_local_style_prop(reading, LV_STYLE_TEXT_ALIGN, 0);
     // Status is part of the instrument shell, never a hideable body element.
     auto *status = elements_.get(ElementId::Status);
-    lv_obj_set_size(status, StatusBarLayout::MaximumStatus, StatusBarLayout::PillHeight);
+    const bool scope = mode == MeasurementMode::Oscilloscope;
+    lv_obj_set_height(chrome_, scope ? StatusBarLayout::ScopeHeight : StatusBarLayout::Height);
+    lv_obj_set_size(status, StatusBarLayout::MaximumStatus, scope ? StatusBarLayout::ScopeHeight - 1 : StatusBarLayout::PillHeight);
+    lv_obj_set_style_pad_top(status, scope ? 1 : 2, 0);
     placeStatus();
     lv_obj_set_style_text_font(status, Elements::font(12), 0);
     lv_obj_set_hidden(status, false);
@@ -185,19 +189,19 @@ void ScreenHost::paintScope() {
     scopeFooter_.theme(t);
     decodeTable_.colors(t); decodeStrip_.colors(t);
 }
-void ScreenHost::buttons(int y) {
+void ScreenHost::buttons(int y, int height) {
     auto *bar = elements_.get(ElementId::Parameters);
     lv_obj_set_pos(bar, ScreenLayout::ButtonsX, y);
-    lv_obj_set_size(bar, ScreenLayout::ButtonsWidth, ScreenLayout::ButtonsHeight);
-    parameters_.edge(y + ScreenLayout::ButtonsHeight >= ScreenLayout::Bottom); // On the screen's bottom edge: square bottom corners.
+    lv_obj_set_size(bar, ScreenLayout::ButtonsWidth, height);
+    parameters_.edge(y + height >= ScreenLayout::Bottom); // On the screen's bottom edge: square bottom corners.
 }
 void ScreenHost::scopeArrangement(const ScopeArrangement &order) {
     if (!order.valid() || order == scopeOrder_) return;
     scopeOrder_ = order;
     if (root_ && mode_ == MeasurementMode::Oscilloscope && !overlay_) placeScope();
 }
-// The order's spans for the three Scope blocks. Every preset takes them: the soft keys, the six
-// readouts and the 300x156 plot are shown in Compact and Legacy too (their old top line, one-line
+// The order's spans for the three Scope blocks. Every preset takes them: the soft keys,
+// readouts and the full plot are shown in Compact and Legacy too (their old top line, one-line
 // readouts and narrower plot gave way; Legacy keeps its inline plot scales). The theme's colours,
 // fonts and the waveform's x and width stay.
 void ScreenHost::placeScope() {
@@ -221,6 +225,7 @@ void ScreenHost::placeScope() {
         decodeTable_.place(split ? ScreenLayout::Top + ScreenLayout::SplitWaveform : ScreenLayout::Top,
                            split ? ScreenLayout::SplitTable : ScreenLayout::DecoderOnlyTable);
         decodeStrip_.hide();
+        waveform_.bottomInset(0);
         buttons(ScreenLayout::MenuKeysY);
         return;
     }
@@ -233,18 +238,28 @@ void ScreenHost::placeScope() {
     lv_obj_set_pos(waveform, w.x, plot.y);
     lv_obj_set_size(waveform, w.width, plot.height);
     lv_obj_set_hidden(waveform, false);
-    buttons(keys.y);
+    buttons(keys.y, keys.height);
     // Wave + annotations: the strip over the plot's bottom rows, in the plot's columns.
+    const auto &options = waveform_.options();
+    const bool timeAxis = options.mode == plot::Mode::Time || options.mode == plot::Mode::SpectrumOverlay;
     const lv_area_t frame{w.x, plot.y, w.x + w.width - 1, plot.y + plot.height - 1};
-    const auto area = plot::Painter::plotArea(frame, waveform_.options());
-    if (decoderShown_ && lv_area_get_height(&area) >= ScreenLayout::AnnotationStrip && lv_area_get_width(&area) > 0)
+    const auto area = plot::Painter::plotArea(frame, options);
+    if (decoderShown_ && timeAxis && lv_area_get_height(&area) >= ScreenLayout::AnnotationStrip && lv_area_get_width(&area) > 0) {
         decodeStrip_.place(area.x1, area.y2 + 1 - ScreenLayout::AnnotationStrip,
                            lv_area_get_width(&area), ScreenLayout::AnnotationStrip);
-    else decodeStrip_.hide();
+        waveform_.bottomInset(ScreenLayout::AnnotationStrip);
+    } else {
+        decodeStrip_.hide();
+        waveform_.bottomInset(0);
+    }
 }
 void ScreenHost::decoder(bool shown, decoding::View view) {
+    const auto &options = waveform_.options();
+    const bool wantStrip = shown && view == decoding::View::Annotations &&
+        (options.mode == plot::Mode::Time || options.mode == plot::Mode::SpectrumOverlay);
     if (shown == decoderShown_ && view == decoderView_ &&
-        (!shown || view != decoding::View::Annotations || scopeSquare_ == waveform_.options().usesSquareGrid())) return;
+        (!shown || view != decoding::View::Annotations ||
+         (scopeSquare_ == options.usesSquareGrid() && decodeStrip_.visible() == wantStrip))) return;
     decoderShown_ = shown; decoderView_ = view;
     if (root_ && mode_ == MeasurementMode::Oscilloscope && !overlay_) placeScope();
 }

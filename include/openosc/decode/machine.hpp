@@ -9,9 +9,12 @@
 #include "openosc/decode/protocols/modbus.hpp"
 #include "openosc/decode/protocols/mdio.hpp"
 #include "openosc/decode/protocols/sbus.hpp"
+#include "openosc/decode/protocols/sdi12.hpp"
 #include "openosc/decode/protocols/crsf.hpp"
+#include "openosc/decode/protocols/dcf77.hpp"
 #include "openosc/decode/protocols/dshot.hpp"
 #include "openosc/decode/protocols/spi.hpp"
+#include "openosc/decode/protocols/swd.hpp"
 #include "openosc/decode/protocols/uart.hpp"
 #include "openosc/decode/protocols/ws2812.hpp"
 #include "openosc/decode/settings.hpp"
@@ -29,6 +32,7 @@ public:
     // decoder's range at this Fs (a bit of fewer than 2 or more than 2^24 points, a gap of no point).
     bool configure(const Settings &settings, const scope::FrameMetadata &metadata);
     ProtocolDecoder &decoder() { return *decoder_; }
+    protocols::Dcf77Decoder *dcf77() { return protocol_ == Protocol::Dcf77 ? &as<protocols::Dcf77Decoder>() : nullptr; }
     // The first clear level of a line of a two-line protocol (I2C, SPI, MDIO), before its transitions.
     void initialLevel(uint8_t channel, int level);
     uint32_t dropped() const;   // Units lost for the pool.
@@ -66,6 +70,9 @@ private:
         protocols::SbusDecoder sbus;
         protocols::CrsfDecoder crsf;
         protocols::DshotDecoder dshot;
+        protocols::Dcf77Decoder dcf77;
+        protocols::Sdi12Decoder sdi12;
+        protocols::SwdDecoder swd;
         Storage() {}
     };
     alignas(Storage) unsigned char storage_[sizeof(Storage)];

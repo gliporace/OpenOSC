@@ -73,8 +73,11 @@ const char *lineRole(Protocol p, bool first, const decoding::Settings &s) { // T
     case Protocol::Ws2812: return "DIN";
     case Protocol::Ir: return "IR";
     case Protocol::Dshot: return "SIG";
+    case Protocol::Dcf77: return "DCF";
+    case Protocol::Sdi12: return "DATA";
+    case Protocol::Swd: return (s.channel == 0) == first ? "SWCLK" : "SWDIO";
     case Protocol::Mdio: return (s.channel == 0) == first ? "MDC" : "MDIO";
-    case Protocol::I2c: return (s.i2c.sdaChannel == 0) == first ? "SDA" : "SCL";
+    case Protocol::I2c: case Protocol::Smbus: return (s.i2c.sdaChannel == 0) == first ? "SDA" : "SCL";
     case Protocol::Spi: return (s.spi.clockChannel == 0) == first ? "SCLK" : tr(TextId::DecoderDataLine);
     case Protocol::Can: return "RXD";
     case Protocol::Rs485: case Protocol::Dmx512: case Protocol::Modbus: return "RO";
@@ -82,18 +85,36 @@ const char *lineRole(Protocol p, bool first, const decoding::Settings &s) { // T
     }
 }
 } // namespace
-DecoderProperties::DecoderProperties(const decoding::Settings &settings) : settings_(settings) { layout(); }
+DecoderProperties::DecoderProperties(const decoding::Settings &settings, Page page) : settings_(settings), page_(page) { layout(); }
+DecoderProperties::Page DecoderProperties::opens(Row r) {
+    return r == R::ProtocolSettings ? Page::Protocol : r == R::Thresholds ? Page::Thresholds : Page::Main;
+}
+void DecoderProperties::add(Row r) { if (count_ < MaximumRows) rows_[count_++] = r; }
 void DecoderProperties::layout() {
     count_ = 0;
-    const auto add = [this](R r) { if (count_ < MaximumRows) rows_[count_++] = r; };
+    if (page_ == Page::Protocol) { protocolRows(); return; }
+    if (page_ == Page::Thresholds) { thresholdRows(); return; }
+    protocolRows(); // Main lists a page only when it has rows.
+    const bool protocol = count_ != 0;
+    count_ = 0;
+    thresholdRows();
+    const bool thresholds = count_ != 0;
+    count_ = 0;
     add(R::Protocol); add(R::View); add(R::Update);
+    if (protocol) add(R::ProtocolSettings);
+    if (thresholds) add(R::Thresholds);
+    if (settings_.enabled) add(R::SaveCsv);
+}
+void DecoderProperties::protocolRows() {
     const auto &s = settings_;
     switch (s.protocol) {
     case Protocol::Uart: case Protocol::Rs232:
         for (R r : {R::Line, R::UartBaud, R::DetectBaud, R::DataBits, R::Parity, R::StopBits, R::BitOrder}) add(r);
         if (s.protocol == Protocol::Uart) add(R::IdleLevel);
+        add(R::UartFormat);
         break;
     case Protocol::I2c: add(R::Sda); break;
+    case Protocol::Smbus: add(R::Sda); add(R::SmbusPec); break; // The PEC row: Off, On, Auto.
     case Protocol::Spi:
         for (R r : {R::Sclk, R::SpiMode, R::WordBits, R::SpiOrder, R::WordStart}) add(r);
         add(s.spi.manual ? R::ManualStart : R::PauseNs);
@@ -102,21 +123,30 @@ void DecoderProperties::layout() {
     case Protocol::OneWire: add(R::Line); break;
     case Protocol::Ws2812: add(R::Line); break;
     case Protocol::Ir: add(R::Line); break;
+    case Protocol::Swd: add(R::Line); add(R::SwdTurnaround); add(R::SwdDataPhase); break;
     case Protocol::Mdio: add(R::Line); break; // MDC's channel; MDIO on the other.
     case Protocol::Mavlink: for (R r : {R::Line, R::UartBaud, R::IdleLevel}) add(r); break; // 8N1, LSB first.
     case Protocol::Sbus: for (R r : {R::Line, R::IdleLevel}) add(r); break; // 100 kBd 8E2; the toggle picks the polarity.
     case Protocol::Crsf: for (R r : {R::Line, R::IdleLevel}) add(r); break; // 420 kBd 8N1; idle high by default.
     case Protocol::Dshot: for (R r : {R::Line, R::IdleLevel}) add(r); break; // Auto bit rate.
+    case Protocol::Dcf77:
+        for (R r : {R::Line, R::Dcf77Mode, R::IdleLevel}) add(r);
+        break; // Baseband or 77.5 kHz AM envelope; idle high (active-low) or idle low (active-high).
+    case Protocol::Sdi12: for (R r : {R::Line, R::IdleLevel}) add(r); break; // 1200 Bd 7E1; idle low by default.
     case Protocol::Can: for (R r : {R::CanSource, R::CanBitrate, R::SamplePoint, R::DataBitrate, R::DataSamplePoint}) add(r); break;
     case Protocol::Rs485: case Protocol::Dmx512: case Protocol::Modbus:
         add(R::Rs485Source);
         if (s.rs485.source == Rs485Source::Receiver) add(R::Line);
-        if (s.protocol == Protocol::Rs485) for (R r : {R::UartBaud, R::DetectBaud, R::DataBits, R::Parity, R::StopBits, R::BitOrder}) add(r);
+        if (s.protocol == Protocol::Rs485) for (R r : {R::UartBaud, R::DetectBaud, R::DataBits, R::Parity, R::StopBits, R::BitOrder, R::UartFormat}) add(r);
         if (s.protocol == Protocol::Modbus) for (R r : {R::UartBaud, R::Parity, R::StopBits}) add(r); // Eight data bits, LSB first.
         add(R::Polarity);
         break;
     default: break;
     }
+}
+void DecoderProperties::thresholdRows() {
+    const auto &s = settings_;
+    if (s.protocol == Protocol::Dcf77 && s.dcf77Carrier) return; // The carrier's envelope: no digital thresholds.
     if (s.difference()) add(R::Difference);
     else {
         const unsigned sources = s.sources();
@@ -126,7 +156,30 @@ void DecoderProperties::layout() {
     add(R::HysteresisMode);
     if (s.hysteresis == decoding::Hysteresis::Manual) add(R::Hysteresis);
     add(R::MinPulse);
-    if (s.enabled) add(R::SaveCsv);
+}
+// "RX CH1, 115200 bd": the line the protocol is read from (the difference of both inputs) and its rate, where it has one.
+void DecoderProperties::summary(char *output, size_t capacity) const {
+    const auto &s = settings_;
+    char source[24], rate[24] = "";
+    if (s.difference()) std::snprintf(source, sizeof source, "%s", s.protocol == Protocol::Can ? "CANH-CANL" : "CH1-CH2");
+    else {
+        const unsigned channel = s.protocol == Protocol::I2c || s.protocol == Protocol::Smbus ? s.i2c.sdaChannel : s.protocol == Protocol::Spi ? s.spi.clockChannel
+                               : s.protocol == Protocol::Can ? unsigned(s.can.source) : s.channel;
+        std::snprintf(source, sizeof source, "%s CH%u", lineRole(s.protocol, channel == 0, s), (channel & 1) + 1);
+    }
+    switch (s.protocol) {
+    case Protocol::Uart: case Protocol::Rs232: case Protocol::Rs485: case Protocol::Modbus: case Protocol::Mavlink:
+        std::snprintf(rate, sizeof rate, "%lu bd", static_cast<unsigned long>(s.uart.baud)); break;
+    case Protocol::Lin: std::snprintf(rate, sizeof rate, "%lu bd", static_cast<unsigned long>(s.lin.baud)); break;
+    case Protocol::Can: TableText::quantity(s.can.bitrate, "bit/s", rate, sizeof rate); break;
+    default: break;
+    }
+    if (*rate) std::snprintf(output, capacity, "%s, %s", source, rate);
+    else std::snprintf(output, capacity, "%s", source);
+}
+const char *DecoderProperties::title() const {
+    if (page_ == Page::Protocol) return Protocols::name(settings_.protocol); // "UART": the protocol whose settings these are.
+    return tr(page_ == Page::Thresholds ? TextId::DecoderThresholdsTitle : TextId::DecoderTitle);
 }
 void DecoderProperties::baudHint(const char *state) { std::snprintf(hint_, sizeof hint_, "%s", state ? state : ""); }
 void DecoderProperties::result(const char *summary) { std::snprintf(result_, sizeof result_, "%s", summary ? summary : ""); }
@@ -158,6 +211,7 @@ PropertyKind DecoderProperties::kind(unsigned i) const {
     case R::DataBitrate: case R::DataSamplePoint:
     case R::Threshold1: case R::Threshold2: case R::Difference: case R::Hysteresis: case R::MinPulse: return PropertyKind::Number;
     case R::SaveCsv: case R::DetectBaud: return PropertyKind::Action;
+    case R::ProtocolSettings: case R::Thresholds: return PropertyKind::Page;
     default: return PropertyKind::Choice;
     }
 }
@@ -173,14 +227,17 @@ TextId DecoderProperties::nameId(unsigned i) const {
     case R::StopBits: return T::DecoderStopBits;
     case R::BitOrder: case R::SpiOrder: return T::DecoderBitOrder;
     case R::IdleLevel: return settings_.protocol == Protocol::Dshot ? T::Mode : T::DecoderIdleLevel;
+    case R::UartFormat: return T::DecoderDataFormat;
     case R::Sda: return T::DecoderSdaScl;
     case R::Sclk: return T::DecoderSclkData;
+    case R::SwdTurnaround: return T::DecoderSwdTurnaround;
+    case R::SwdDataPhase: return T::DecoderSwdDataPhase;
     case R::SpiMode: return T::DecoderSpiMode;
     case R::WordBits: return T::DecoderWordBits;
     case R::WordStart: return T::DecoderWordStart;
     case R::PauseNs: return T::DecoderPause;
     case R::ManualStart: return T::DecoderStartPoint;
-    case R::LinChecksum: return T::DecoderChecksum;
+    case R::LinChecksum: case R::SmbusPec: return T::DecoderChecksum;
     case R::LinId: return T::DecoderIdLength;
     case R::CanSource: case R::Rs485Source: return T::TriggerSource;
     case R::CanBitrate: return T::DecoderBitRate;
@@ -188,11 +245,14 @@ TextId DecoderProperties::nameId(unsigned i) const {
     case R::DataBitrate: return T::DecoderFdRate;
     case R::DataSamplePoint: return T::DecoderFdSamplePoint;
     case R::Polarity: return T::TriggerPolarity;
+    case R::Dcf77Mode: return T::Mode;
     case R::HysteresisMode: return T::DecoderHysteresis;
     case R::Hysteresis: return T::DecoderHysteresisMv;
     case R::MinPulse: return T::DecoderMinPulse;
     case R::SaveCsv: return T::BodeSaveCsv;
     case R::DetectBaud: return T::DecoderDetectBaud;
+    case R::ProtocolSettings: return T::DecoderProtocolSettings;
+    case R::Thresholds: return T::DecoderThresholds;
     default: return T::Count; // A line's or a threshold's role, LIN's ID: name().
     }
 }
@@ -236,6 +296,7 @@ void DecoderProperties::value(unsigned i, char *output, size_t capacity) const {
         return;
     case R::SaveCsv: std::snprintf(output, capacity, "%s", result_); return;
     case R::DetectBaud: std::snprintf(output, capacity, "%s", hint_); return;
+    case R::ProtocolSettings: summary(output, capacity); return;
     default: PropertyList::value(i, output, capacity); return;
     }
 }
@@ -244,14 +305,15 @@ unsigned DecoderProperties::options(unsigned i) const {
     case R::Protocol: return unsigned(Protocol::Count);
     case R::View: return unsigned(decoding::View::Count);
     case R::Update: return unsigned(decoding::Update::Count);
-    case R::Line: case R::Sda: case R::Sclk: case R::BitOrder: case R::SpiOrder: case R::IdleLevel: case R::WordStart:
-    case R::LinChecksum: case R::HysteresisMode: case R::Polarity: return 2;
+    case R::Line: case R::Sda: case R::Sclk: case R::BitOrder: case R::SpiOrder: case R::IdleLevel: case R::UartFormat: case R::WordStart:
+    case R::LinChecksum: case R::HysteresisMode: case R::Polarity: case R::Dcf77Mode: case R::SwdDataPhase: return 2;
     case R::Rs485Source: return unsigned(Rs485Source::Count);
     case R::DataBits: case R::Parity: return 5;
     case R::StopBits: return 3;
-    case R::SpiMode: return 4;
+    case R::SpiMode: case R::SwdTurnaround: return 4;
     case R::WordBits: return 13;
     case R::LinLength: return decoding::LinSettings::MaximumLength + 1;
+    case R::SmbusPec: return 3;
     case R::CanSource: return unsigned(CanSource::Count);
     default: return 0;
     }
@@ -270,7 +332,10 @@ unsigned DecoderProperties::option(unsigned i) const {
     case R::IdleLevel:
         if (s.protocol == Protocol::Sbus) return s.sbusNormal;
         if (s.protocol == Protocol::Dshot) return s.dshotBidirectional;
+        if (s.protocol == Protocol::Dcf77) return s.dcf77Inverted;
+        if (s.protocol == Protocol::Sdi12) return s.sdi12Normal;
         return s.uart.inverted;
+    case R::UartFormat: return s.uart.ascii;
     case R::Sda: return s.i2c.sdaChannel;
     case R::Sclk: return s.spi.clockChannel;
     case R::SpiMode: return s.spi.mode;
@@ -282,6 +347,10 @@ unsigned DecoderProperties::option(unsigned i) const {
     case R::CanSource: return unsigned(s.can.source);
     case R::Rs485Source: return unsigned(s.rs485.source);
     case R::Polarity: return s.rs485.inverted;
+    case R::Dcf77Mode: return s.dcf77Carrier;
+    case R::SwdTurnaround: return s.swdTurnaround - 1;
+    case R::SwdDataPhase: return s.swdDataPhase;
+    case R::SmbusPec: return s.smbusPec;
     case R::HysteresisMode: return unsigned(s.hysteresis);
     default: return 0;
     }
@@ -304,15 +373,19 @@ void DecoderProperties::optionName(unsigned i, unsigned index, char *output, siz
     case R::Parity: text(index < 5 ? parities[index] : T::Count); break;
     case R::StopBits: std::snprintf(output, capacity, "%s", index < 3 ? stops[index] : ""); break;
     case R::BitOrder: case R::SpiOrder: text(index ? T::DecoderMsbFirst : T::DecoderLsbFirst); break;
-    case R::IdleLevel: // SBUS defaults to inverted (idle low, standard) at index 0; index 1 is a non-inverted tap.
-        if (settings_.protocol == Protocol::Sbus) text(index ? T::DecoderNormalIdleHigh : T::DecoderInvertedIdleLow);
+    case R::IdleLevel: // SBUS and SDI-12 default to inverted (idle low, standard) at index 0; index 1 is a non-inverted tap.
+        if (settings_.protocol == Protocol::Sbus || settings_.protocol == Protocol::Sdi12) text(index ? T::DecoderNormalIdleHigh : T::DecoderInvertedIdleLow);
         else if (settings_.protocol == Protocol::Dshot) text(index ? T::DecoderDshotBidirectional : T::DecoderDshotNormal);
         else text(index ? T::DecoderIdleInverted : T::LevelHigh);
         break;
+    case R::UartFormat: text(index ? T::DecoderFormatAscii : T::DecoderFormatHex); break;
     case R::SpiMode: std::snprintf(output, capacity, "%s", index < 4 ? modes[index] : ""); break;
     case R::WordBits: std::snprintf(output, capacity, "%u", index + 4); break;
     case R::WordStart: text(index ? T::DecoderManualStart : T::DecoderAfterPause); break;
     case R::LinChecksum: text(index ? T::DecoderEnhanced : T::DecoderClassic); break;
+    case R::SwdTurnaround: std::snprintf(output, capacity, "%u", index + 1); break;
+    case R::SwdDataPhase: text(index ? T::On : T::Off); break;
+    case R::SmbusPec: text(index == 0 ? T::Off : index == 1 ? T::On : T::Auto); break; // SMBus PEC.
     case R::LinLength:
         if (index) std::snprintf(output, capacity, "%u", index);
         else text(T::Unknown);
@@ -323,6 +396,7 @@ void DecoderProperties::optionName(unsigned i, unsigned index, char *output, siz
         break;
     case R::Rs485Source: text(index ? T::DecoderReceiverRo : T::DecoderDifferential); break;
     case R::Polarity: text(index ? T::DecoderInvertedIdleLow : T::DecoderNormalIdleHigh); break;
+    case R::Dcf77Mode: text(index ? T::DecoderDcf77Am : T::DecoderDcf77Baseband); break;
     case R::HysteresisMode:
         if (index) text(T::DecoderManualMillivolts);
         else if (const uint32_t floor = Protocols::autoHysteresisFloorMv(settings_.protocol, settings_.threshold(settings_.channel))) {
@@ -359,8 +433,11 @@ bool DecoderProperties::choose(unsigned i, unsigned index) {
     case R::IdleLevel:
         if (s.protocol == Protocol::Sbus) s.sbusNormal = uint8_t(index);
         else if (s.protocol == Protocol::Dshot) s.dshotBidirectional = uint8_t(index);
+        else if (s.protocol == Protocol::Dcf77) s.dcf77Inverted = uint8_t(index);
+        else if (s.protocol == Protocol::Sdi12) s.sdi12Normal = uint8_t(index);
         else s.uart.inverted = uint8_t(index);
         break;
+    case R::UartFormat: s.uart.ascii = uint8_t(index); break;
     case R::Sda: s.i2c.sdaChannel = uint8_t(index); break;
     case R::Sclk: s.spi.clockChannel = uint8_t(index); break;
     case R::SpiMode: s.spi.mode = uint8_t(index); break;
@@ -368,10 +445,14 @@ bool DecoderProperties::choose(unsigned i, unsigned index) {
     case R::SpiOrder: s.spi.msbFirst = uint8_t(index); break;
     case R::WordStart: s.spi.manual = uint8_t(index); break;
     case R::LinChecksum: s.lin.enhanced = uint8_t(index); break;
+    case R::SwdTurnaround: s.swdTurnaround = uint8_t(index + 1); break;
+    case R::SwdDataPhase: s.swdDataPhase = uint8_t(index); break;
+    case R::SmbusPec: s.smbusPec = uint8_t(index); break;
     case R::LinLength: s.lin.length(linId_, index); break;
     case R::CanSource: s.can.source = CanSource(index); break;
     case R::Rs485Source: s.rs485.source = Rs485Source(index); break;
     case R::Polarity: s.rs485.inverted = uint8_t(index); break;
+    case R::Dcf77Mode: s.dcf77Carrier = uint8_t(index); break;
     case R::HysteresisMode: s.hysteresis = decoding::Hysteresis(index); break;
     default: return false;
     }

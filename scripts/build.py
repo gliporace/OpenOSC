@@ -50,14 +50,14 @@ env.BuildSources(env.subst("$BUILD_DIR/vendor/fatfs"), str(root / "vendor/fatfs"
 
 if image_kind == "application":
     import cmsis_dsp  # noqa: E402
+    import arabic_script  # noqa: E402
     import font_pack  # noqa: E402
     # The localized faces: their metrics and English's bitmaps into this build, the others into the
     # package's font pack.
     fonts = generated / "fonts"
     catalog = root / "src/i18n"
     try:
-        language = os.environ.get("OPENOSC_RELEASE_LANGUAGE")
-        locales = i18n.release_locales(language) if language else None
+        locales = i18n.build_locales(os.environ)  # None: the committed catalog of every language.
         if locales is not None:
             catalog = generated / "i18n"
             header, source, _ = i18n.render(locales)
@@ -68,6 +68,10 @@ if image_kind == "application":
                     path.write_text(content, encoding="utf-8")
             env.Prepend(CPPPATH=[str(catalog)])
         font_pack.generate(fonts, locales=locales)
+        # LVGL's bidi pass buffers every drawn line, LTR ones too: only a catalog with an Arabic-script
+        # language (its own name in that script) builds it in.
+        if any(arabic_script.uses_script(locale.name) for locale in locales or i18n.load()):
+            env.Append(CPPDEFINES=[("LV_USE_BIDI", 1)])
     except (OSError, i18n.LocaleError, font_pack.PackError) as error:
         sys.exit(f"Localized firmware: {error}")
     env.BuildSources(env.subst("$BUILD_DIR/i18n"), str(catalog), src_filter=["-<*>", "+<catalog.cpp>"])

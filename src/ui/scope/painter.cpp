@@ -1,4 +1,5 @@
 #include "openosc/ui/scope/painter.hpp"
+#include "openosc/ui/text_direction.hpp"
 #include "openosc/ui/components/text_fit.hpp"
 #include "openosc/i18n/text.hpp"
 #include <algorithm>
@@ -11,6 +12,13 @@ void Painter::draw() {
         return lv_area_t{std::max(saved.x1, a.x1), std::max(saved.y1, a.y1), std::min(saved.x2, a.x2), std::min(saved.y2, a.y2)};
     };
     const auto empty = [](const lv_area_t &a) { return a.x1 > a.x2 || a.y1 > a.y2; };
+    // Out of line: the grid's and the record edges' path buffers stay off this frame, under which the
+    // spectrum's queued trace and a draw wait run.
+    const auto background = [this](const RecordGaps &gaps) __attribute__((noinline)) {
+        recordGaps(gaps);
+        grid();
+        recordEdges(gaps);
+    };
     // One clear of the whole waveform frame: the plot and the marker margins, including a dirty
     // area confined to a margin (the parent may have another background, and old marker pixels
     // must disappear). The plot needs no second fill of its own.
@@ -21,19 +29,18 @@ void Painter::draw() {
     const auto &view = model_.viewport();
     const bool ready = model_.hasFrame() && view.width == lv_area_get_width(&area_) && view.height == lv_area_get_height(&area_);
     const auto mode = model_.options().mode;
-    const bool plot = !empty(clipped), spectrumOnly = mode == Mode::Spectrum;
+    const bool plot = !empty(clipped), spectrumOnly = model_.options().spectrumOnly();
     if (plot) {
         layer_->_clip_area = clipped;
         model_.statistics().drawBatches = 0;
         // Time traces only: X-Y and the spectrum have no time axis to run off the record.
         const RecordGaps gaps = ready && (mode == Mode::Time || mode == Mode::SpectrumOverlay)
             ? RecordGaps::of(model_.viewport(), model_.metadata().samples) : RecordGaps{};
-        recordGaps(gaps);
-        grid();
-        recordEdges(gaps);
+        background(gaps);
         if (!ready)
             text(tr(TextId::NoData), std::max<int>(2, (lv_area_get_width(&area_) - 60) / 2),
                  lv_area_get_height(&area_) / 2 - 6, palette_.readout);
+        else if (mode == Mode::Waterfall) waterfall();
         else if (spectrumOnly) spectrum();
         else traces();
         // The overlay's spectrum spans the whole width over its own frequency axis: the words
@@ -41,7 +48,7 @@ void Painter::draw() {
         if (mode == Mode::Time) recordGapLabels(gaps);
     }
     if (ready && !spectrumOnly) {
-        // The markers live in the margins around the plot (their dashed guides inside it).
+        // Include the side margins when painting the markers and their guides.
         if (!empty(margins)) { layer_->_clip_area = margins; markers(); }
         if (plot) {
             layer_->_clip_area = clipped;
@@ -90,7 +97,7 @@ void Painter::text(const char *value, int x, int y, uint32_t color, int width, b
     lv_area_t box = {area_.x1 + x, area_.y1 + y, area_.x1 + x + width - 1, area_.y1 + y + 13};
     if (solid) fill(box, palette_.background);
     lv_draw_label_dsc_t descriptor;
-    lv_draw_label_dsc_init(&descriptor);
+    ui::TextDirection::init(descriptor);
     descriptor.font = ui::Elements::font(size);
     descriptor.color = lv_color_hex(color);
     descriptor.text = value;

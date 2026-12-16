@@ -67,9 +67,12 @@ bool DataAccess::configureScopeCore(const ScopeRequest &r,bool force,bool preser
         return false;
     }
     const bool retain = !force && !preserveRecord && retainsShown(r);
-    if (!stopCapture(false) || (!preserveRecord && !retain && !store_.cancel())) {
-        status_ = DataStatus::Busy;
-        return false;
+    if (!stopCapture(false)) { status_ = DataStatus::Busy; return false; }
+    if (!preserveRecord && !retain) {
+        // A host can keep its last record for ten seconds. Only interrupt that
+        // snapshot if the new plan actually needs to discard the record.
+        if (store_.readers()) frameHosts_.releaseWaveforms();
+        if (!store_.cancel()) { status_ = DataStatus::Busy; return false; }
     }
     // An admitted change ends a running interleave offset measurement here (its records would mix
     // conditions); the new capture takes the profile in force. An identical restart (the measurement's
@@ -198,6 +201,7 @@ bool DataAccess::selectInterleave(scope::InterleaveMode mode) {
     if (!board::Current::Features.interleaveControl()) return mode == Mode::Off;
     if (mode == interleaveMode_) return true;
     if (zeroBusy() || internalCapture() || recorder_.busy()) return false;
+    if (!scopeHeld_) revokeBackground();
     const auto previous = interleaveMode_;
     const bool previousHeadroom = interleaveHeadroom_;
     interleaveMode_ = mode;
@@ -823,11 +827,14 @@ void DataAccess::serviceScopeCapture(uint32_t now) {
         uint32_t(now - configuredAt_) < ConfigQuietMs || capturePaused_) return;
 #if defined(__arm__)
     auto &link = companion::link();
-    if (!holdPending_ && !internalCapture() && link.deferCapture(now)) {
+    // Give wireless SCPI its bounded window between calibration records, including
+    // while gain calibration waits for the user. AutoSetup still runs uninterrupted.
+    if (!holdPending_ && !trials_ && link.deferCapture(now)) {
         scope::SamplePlan plan;
         scope::CaptureBuffer buffer;
         bool rolling = false;
-        if (link.state() == companion::Link::State::Stopping || !planCapture(plan, buffer, rolling) ||
+        // Even a slow calibration trial takes exclusive use of the bus in startCapture().
+        if (zeroTrial() || link.state() == companion::Link::State::Stopping || !planCapture(plan, buffer, rolling) ||
             fastTransfers(plan.rate.value(), buffer.pointsPerTransfer())) return;
     }
 #endif

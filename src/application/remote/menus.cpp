@@ -58,6 +58,12 @@ constexpr Token LogTokens[] = {
 using WarningRow = ui::MeterVoltageWarningProperties::Row;
 constexpr Token WarningTokens[] = {
     {"WARNING", WarningRow::Enabled}, {"WARNDC", WarningRow::Dc}, {"WARNAC", WarningRow::Ac}, {"WARNCOLOR", WarningRow::Color}};
+using LoopRow = ui::MeterCurrentLoopProperties::Row;
+constexpr Token LoopTokens[] = {
+    {"LOOPPRESET", LoopRow::Preset}, {"LOOPLOW", LoopRow::Low}, {"LOOPHIGH", LoopRow::High},
+    {"LOOPUNIT", LoopRow::Unit}, {"LOOPRES", LoopRow::Resolution}, {"LOOPINPUT", LoopRow::Input},
+    {"LOOPXFER", LoopRow::Transfer}, {"LOOPNAMUR", LoopRow::Namur}, {"LOOPDIGITS", LoopRow::Readout},
+    {"LOOPRESET", LoopRow::Reset}};
 using LookRow = ui::MeterAppearanceProperties::Row;
 constexpr Token LookTokens[] = {
     {"LOOKPRESET", LookRow::Preset}, {"LOOKBASE", LookRow::Base}, {"LOOKELEMENT", LookRow::Element}, {"LOOKCOLOR", LookRow::Color},
@@ -101,6 +107,7 @@ int16_t ApplicationController::remoteMenu(scpi::Menu menu, const char *name, con
         if (MenuRows::find(name, LogTokens)) return remoteMeterLog(name, request, now);
         if (MenuRows::find(name, LookTokens)) return remoteMeterLook(name, request, now);
         if (MenuRows::find(name, WarningTokens)) return remoteMeterWarning(name, request, now);
+        if (MenuRows::find(name, LoopTokens)) return remoteMeterCurrentLoop(name, request, now);
         return remoteMeter(name, request, now);
     case scpi::Menu::ScopeLayout:
         return remoteLayout(name, "POS", request, TextId::ScopeLayoutTitle, prefs_.scope.arrangement, scopeLayout_, Panel::ScopeLayout, now);
@@ -176,7 +183,7 @@ int16_t ApplicationController::remoteScopeEditor(scpi::Menu menu, const char *na
     if (!token) return -224;
     const Panel panel = acquisition ? Panel::Acquisition : Panel::Channel;
     ui::ScopeEditor &shown = acquisition ? static_cast<ui::ScopeEditor &>(acquisitionEditor_) : channelEditor_;
-    if (write(request)) cancelPanelEdit(panel, shown);
+    if (write(request)) cancelScopeEdit(unsigned(panel)); // On the row the menu shows.
     Outcome outcome;
     const auto serve = [&](ui::ScopeEditor &editor, unsigned channel) {
         editor.begin(data_.scopeRequest(), view_.waveform().options(), channel);
@@ -199,7 +206,7 @@ int16_t ApplicationController::remoteScopeEditor(scpi::Menu menu, const char *na
     if (!data_.scopeRequest().frontend.enabled[selectedChannel_]) selectedChannel_ ^= 1;
     if (panel_ == panel) {
         shown.begin(data_.scopeRequest(), view_.waveform().options(), shown.channel());
-        view_.properties(shown, navigator_);
+        showScopeMenu();
     }
     return code;
 }
@@ -214,7 +221,7 @@ int16_t ApplicationController::remoteMeasurements(const char *name, const MenuRe
         if (!k) return -224;
         row = view_.channelView().slot(unsigned(name[2] - '1')) * Slots + k - 1;
     }
-    if (write(request)) cancelPanelEdit(Panel::Measurements, measurementEditor_);
+    if (write(request)) cancelScopeEdit(unsigned(Panel::Measurements));
     ui::MeasurementEditor editor;
     editor.begin(prefs_.scope.measurements, view_.channelView());
     Outcome outcome;
@@ -223,7 +230,7 @@ int16_t ApplicationController::remoteMeasurements(const char *name, const MenuRe
     applyMeasurements(editor.selection(), now);
     if (panel_ == Panel::Measurements) {
         measurementEditor_.begin(prefs_.scope.measurements, view_.channelView());
-        view_.properties(measurementEditor_, navigator_);
+        showScopeMenu();
     }
     return code;
 }
@@ -236,13 +243,13 @@ int16_t ApplicationController::remoteMeter(const char *name, const MenuRequest &
         auto editor = meterProperties();
         return MenuRows::serve(editor, token->row, request, outcome);
     }
-    cancelPanelEdit(Panel::Meter, meterEditor_);
+    cancelPanelEdit(Panel::Meter, meterMenu_); // The navigator's row is the page's.
     meterEditor_ = meterProperties(); // meterChanged reads the row from here.
     int16_t code = MenuRows::serve(meterEditor_, token->row, request, outcome);
     if (outcome == Outcome::Action) data_.meter().resetStatistics(); // The one action row.
     else if (outcome == Outcome::Changed && !meterChanged(token->row, now)) code = -221;
     meterEditor_ = meterProperties();
-    if (panel_ == Panel::Meter) view_.properties(meterEditor_, navigator_);
+    if (panel_ == Panel::Meter) view_.properties(meterMenu_, navigator_);
     return code;
 }
 // SYST:DMM:CONT LOG...: Session log's settings and its start/stop.
@@ -273,6 +280,20 @@ int16_t ApplicationController::remoteMeterWarning(const char *name, const MenuRe
     applyMeterVoltageWarning(editor, now);
     if (panel_ == Panel::MeterVoltageWarning) { warningEditor_ = meterVoltageWarning(); view_.properties(warningEditor_, navigator_); }
     else refreshMeterPanel(); // The DMM panel's row shows On/Off.
+    return code;
+}
+// SYST:DMM:CONT LOOP...: 4-20 mA current loop endpoints (GitHub #276), through its panel's apply path.
+int16_t ApplicationController::remoteMeterCurrentLoop(const char *name, const MenuRequest &request, uint32_t now) {
+    const Token *token = MenuRows::find(name, LoopTokens);
+    if (write(request)) cancelPanelEdit(Panel::MeterCurrentLoop, currentLoopEditor_);
+    auto editor = meterCurrentLoop();
+    Outcome outcome;
+    const int16_t code = MenuRows::serve(editor, token->row, request, outcome);
+    if (outcome == Outcome::None) return code;
+    if (outcome == Outcome::Action) editor.reset();
+    applyMeterCurrentLoop(editor.settings(), now);
+    if (panel_ == Panel::MeterCurrentLoop) { currentLoopEditor_ = meterCurrentLoop(); view_.properties(currentLoopEditor_, navigator_); }
+    else refreshMeterPanel(); // The DMM panel's row shows the span summary.
     return code;
 }
 // SYST:DMM:CONT LOOK...: Appearance on the element it edits (LOOKELEMENT selects it, as on the panel).

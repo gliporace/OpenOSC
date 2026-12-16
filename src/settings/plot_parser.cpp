@@ -62,7 +62,8 @@ bool PlotJson::parse(JsonObjectConst object, plot::Options &output) {
     o.squareGrid = false;        // GitHub #223: written only when on; a plot without it has the 10 x 8 grid.
     o.counter.decimals = plot::CounterOptions::AutoDecimals; // GitHub #229: written only when not Auto.
     for (auto &c : o.channels) c.densityDuration = 0; // Older plots use Auto.
-    static constexpr const char *modes[] = {"yt", "xy","fft","yt_fft"}, *styles[] = {"vectors", "points", "envelope"};
+    static constexpr const char *modes[] = {"yt", "xy", "fft", "yt_fft", "waterfall"}, *styles[] = {"vectors", "points", "envelope"};
+    static_assert(sizeof modes / sizeof *modes == unsigned(plot::Mode::Waterfall) + 1, "Every view has its name");
     static constexpr const char *grids[] = {"full", "major", "axes", "none"},
                                 *math[] = {"off", "add", "subtract"};
     static constexpr const char *reductions[]={"peak","mean","auto"}, *interpolations[]={"linear","sinc","spline"};
@@ -121,8 +122,7 @@ bool PlotJson::parse(JsonObjectConst object, plot::Options &output) {
                 !flag(input, "invert", c.invert) || !integer(input, "trace_brightness", c.brightness))
                 return false;
             // GitHub #85: absent in older themes (Off, the channel's colour).
-            static constexpr const char *grades[] = {"off", "colors", "mono"};
-            if (!choice(input, "grade", c.grade, grades)) return false;
+            if (!choice(input, "grade", c.grade, Grades)) return false;
             uint16_t densityMs = 0;
             if (!integer(input, "density_duration_ms", densityMs)) return false;
             c.densityDuration = uint8_t(plot::DensityDuration::choice(densityMs));

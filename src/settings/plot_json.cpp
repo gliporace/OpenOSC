@@ -3,7 +3,8 @@
 
 namespace openosc {
 void PlotJson::encode(JsonObject root, const plot::Options &o) {
-    static constexpr const char *modes[] = {"yt", "xy","fft","yt_fft"}, *styles[] = {"vectors", "points", "envelope"};
+    static constexpr const char *modes[] = {"yt", "xy", "fft", "yt_fft", "waterfall"}, *styles[] = {"vectors", "points", "envelope"};
+    static_assert(sizeof modes / sizeof *modes == unsigned(plot::Mode::Waterfall) + 1, "Every view has its name");
     static constexpr const char *grids[] = {"full", "major", "axes", "none"},
                                 *math[] = {"off", "add", "subtract"};
     root["mode"] = modes[unsigned(o.mode)];
@@ -59,8 +60,7 @@ void PlotJson::encode(JsonObject root, const plot::Options &o) {
         item["visible"] = c.visible;
         item["invert"] = c.invert;
         item["trace_brightness"] = c.brightness;
-        static constexpr const char *grades[] = {"off", "colors", "mono"};
-        item["grade"] = grades[unsigned(c.grade) % 3];
+        item["grade"] = Grades[unsigned(c.grade) % unsigned(plot::Grade::Count)];
         if (c.gradeColor != plot::ChannelOptions::InheritColor) item["grade_color"] = ColorCatalog::swatch(c.gradeColor).key;
         if (c.densityDuration) item["density_duration_ms"] = c.densityDurationMs();
     }

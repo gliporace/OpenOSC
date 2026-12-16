@@ -67,6 +67,9 @@ bool Bluetooth::enable(bool on, const char *name, uint32_t pin, bool allowRepeat
         ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
         ble_hs_cfg.store_status_cb = ble_store_util_status_rr;
         ble_store_config_init();
+        ble_npl_event_init(&advertiseEvent_, [](ble_npl_event *event) {
+            static_cast<Bluetooth *>(ble_npl_event_get_arg(event))->advertise();
+        }, this);
         rssiTimerReady_ = ble_npl_callout_init(&rssiTimer_, nimble_port_get_dflt_eventq(), sampleRssi, this) == 0;
         initialized_ = true;
         enabled_ = true;
@@ -109,6 +112,8 @@ void Bluetooth::shutdown() {
     if (rssiTimerReady_) ble_npl_callout_stop(&rssiTimer_);
     if (!nimble_port_stop()) {
         if (rssiTimerReady_) ble_npl_callout_deinit(&rssiTimer_);
+        ble_npl_eventq_remove(nimble_port_get_dflt_eventq(), &advertiseEvent_);
+        ble_npl_event_deinit(&advertiseEvent_);
         nimble_port_deinit();
     }
     // A host stop that timed out posts no DISCONNECT or TERM for the last link.
@@ -126,6 +131,10 @@ void Bluetooth::synced() {
 void Bluetooth::host(void *) {
     nimble_port_run();
     nimble_port_freertos_deinit();
+}
+void Bluetooth::queueAdvertising() {
+    // TERM and failed CONNECT can arrive before NimBLE releases the only connection slot.
+    ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &advertiseEvent_);
 }
 void Bluetooth::advertise() {
     if (!synced_ || !enabled_ || handle_ != BLE_HS_CONN_HANDLE_NONE || subscriber_ != BLE_HS_CONN_HANDLE_NONE ||
@@ -200,7 +209,7 @@ int Bluetooth::event(ble_gap_event *e, void *context) {
             if (self.rssiTimerReady_) ble_npl_callout_reset(&self.rssiTimer_, 1);
             ble_gap_conn_desc info{};
             if (!ble_gap_conn_find(handle, &info) && !info.sec_state.encrypted) ble_gap_security_initiate(handle);
-        } else self.advertise(); // A link lost before CONNECT: its TERM has already cleared subscriber_.
+        } else self.queueAdvertising();
         break;
     case BLE_GAP_EVENT_DISCONNECT:
         self.connectionEnded(e->disconnect.conn.conn_handle);
@@ -209,10 +218,10 @@ int Bluetooth::event(ble_gap_event *e, void *context) {
     case BLE_GAP_EVENT_ADV_COMPLETE: self.advertise(); break;
     case BLE_GAP_EVENT_SUBSCRIBE: {
         const auto handle = e->subscribe.conn_handle;
-        // A link lost before CONNECT gets a TERM for its restored subscription. NimBLE may post
-        // a failed CONNECT afterward or restart advertising itself.
-        if (e->subscribe.reason == BLE_GAP_SUBSCRIBE_REASON_TERM) self.connectionEnded(handle);
-        else if (e->subscribe.attr_handle == self.notify_) {
+        if (e->subscribe.reason == BLE_GAP_SUBSCRIBE_REASON_TERM) {
+            self.connectionEnded(handle);
+            if (!self.connected()) self.queueAdvertising();
+        } else if (e->subscribe.attr_handle == self.notify_) {
             if (e->subscribe.cur_notify && self.enabled_) {
                 self.subscriber_ = handle;
                 self.connectBridge(handle);

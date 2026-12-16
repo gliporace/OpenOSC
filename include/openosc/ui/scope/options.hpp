@@ -6,7 +6,9 @@ namespace openosc::plot {
 constexpr unsigned MaximumWidth = 320, MaximumHeight = 240, MaximumXYPoints = 640;
 constexpr int16_t Missing = -32768;
 constexpr uint16_t InfinitePersistence=65535;
-enum class Mode : uint8_t { Time, XY, Spectrum, SpectrumOverlay };
+// Waterfall (GitHub #571): the FFT's history, one row per record. The values are stored and listed
+// in this order: a new view goes last.
+enum class Mode : uint8_t { Time, XY, Spectrum, SpectrumOverlay, Waterfall };
 enum class Style : uint8_t { Vectors, Points, Envelope };
 enum class Grid : uint8_t { Full, Major, Axes, None };
 enum class Math : uint8_t { Off, Add, Subtract };
@@ -19,7 +21,9 @@ enum class Focus : uint8_t { Scale, Position, Trigger, Cursor, Zoom };
 enum class CursorLine : uint8_t { None, TimeA, TimeB, LevelA, LevelB };
 // Density grading (GitHub #85): a channel drawn by how often its recent fresh records crossed each
 // pixel (Persistence keeps the levels), in heat colours or one colour's intensity.
-enum class Grade : uint8_t { Off, Colors, Mono };
+// Phosphor grades the distribution within the displayed record. The first three
+// values are the original channel menu and remote control indices.
+enum class Grade : uint8_t { Off, Colors, Mono, Phosphor, PhosphorAuto, PhosphorSoft, Count };
 struct DensityDuration {
     static constexpr uint8_t Tenths[] = {0, 1, 2, 3, 10, 30};
     static constexpr unsigned Count = sizeof Tenths;
@@ -55,12 +59,15 @@ struct ChannelOptions {
     // projection; the held samples, calibration and acquisition metadata retain their values.
     float heldMillivoltsAtTip = 0;
     Grade grade = Grade::Off;
-    uint8_t gradeColor = InheritColor; // Mono's colour: the channel's own, else a ColorCatalog swatch.
+    uint8_t gradeColor = InheritColor; // Mono and Phosphor use the channel colour or a swatch.
     // Its trace's shade (Brightness, GitHub #86): trace, Peak Hold, Persistence, Glow, X-Y and
     // density alike; opacity stays the older see-through alpha of the settings file.
     uint8_t brightness = Brightness::Full;
     uint8_t densityDuration = 0; // DensityDuration choice for Colors. Zero follows Persistence.
     bool graded() const { return grade != Grade::Off; }
+    bool phosphor() const { return grade >= Grade::Phosphor; }
+    bool fixedPhosphor() const { return grade == Grade::Phosphor || grade == Grade::PhosphorSoft; }
+    bool singleColor() const { return grade == Grade::Mono || phosphor(); }
     bool hasDensityDuration() const { return grade == Grade::Colors && densityDuration != 0; }
     uint16_t densityDurationMs() const { return DensityDuration::Tenths[densityDuration] * 100U; }
 };
@@ -125,12 +132,14 @@ struct Options {
     // held view shows what RUN will use. 0: the record's own. View only, never the record's metadata.
     uint64_t heldTimebaseNs = 0;
     bool centerHeldTrigger = false; // View-only override of a held record's original pretrigger.
-    // Square divisions, 10 x 5 at whole pixels (centred in the plot). False keeps the 10 x 8 grid.
+    // Square divisions, 10 x 6 at whole pixels (centred in the plot). False keeps the 10 x 8 grid.
     bool squareGrid = false;
     CounterOptions counter;
     MathView mathView;
     bool usesSquareGrid() const { return squareGrid; }
-    bool showsSpectrum() const { return mode == Mode::Spectrum || mode == Mode::SpectrumOverlay; }
+    bool showsSpectrum() const { return mode == Mode::Spectrum || mode == Mode::SpectrumOverlay || mode == Mode::Waterfall; }
+    // A view of the FFT alone: no time traces, markers or time-domain history.
+    bool spectrumOnly() const { return mode == Mode::Spectrum || mode == Mode::Waterfall; }
     bool showsMath() const { return math != Math::Off && (mode == Mode::Time || mode == Mode::SpectrumOverlay); }
     // Auto follows Persistence, with a one-second default when Persistence is off.
     static constexpr uint16_t DensityHistoryMs = 1000;
@@ -144,6 +153,8 @@ struct Options {
     bool graded() const { return (mode == Mode::Time || mode == Mode::SpectrumOverlay) && (channels[0].graded() || channels[1].graded()); }
     bool valid() const;
     bool sameTransform(const Options &other) const;
+    // The waterfall's rows stay valid: the same transform, scale and shown bins (GitHub #571).
+    bool sameWaterfall(const Options &other) const;
     // What HOLD may change to explore one record; a new capture starts from `saved` again.
     void restoreHeldView(const Options &saved);
 };

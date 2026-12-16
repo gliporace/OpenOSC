@@ -11,6 +11,11 @@ enum Kind : uint8_t {
     UartData = 0x10,     // Characters (a group of them, see UartOptions::groupIdleBits).
     UartBreak = 0x11,    // The line held at space for at least one whole character.
     UartFragment = 0x12, // Activity whose character start is not in the record (Cut).
+    // SDI-12 (Sdi12Decoder) shares family 1 with UART: the 16 families are all taken. Its own kinds:
+    Sdi12Command = 0x13,  // a<command>! from the address to the '!': address and command letters (field).
+    Sdi12Response = 0x14, // a<values> to CR LF: address, the command it answers, the CRC verdict (field).
+    Sdi12Break = 0x15,    // The line held at spacing for at least a whole character (the recorder's wake-up).
+    Sdi12Fragment = 0x16, // Characters before the line was idle a whole character (Cut).
     I2cTransaction = 0x20, // START/Sr .. Sr/STOP: address (field), data bytes, ACK summary (aux).
     I2cFragment = 0x21,  // Clocked bits before the record's first START (Cut).
     SpiFrame = 0x30,     // Words between two SCLK pauses (or from the manual start).
@@ -45,8 +50,17 @@ enum Kind : uint8_t {
     DshotFrame = 0xF0,   // 16 bits: throttle, telemetry request and 4-bit CRC (field); the bit period (aux).
     DshotFragment = 0xF1, // An incomplete run of fewer than 16 bits before an idle gap (Cut).
     DshotTelemetry = 0xF2, // Bidirectional DShot eRPM reply: the 12-bit value (field), the period in us (aux).
+    // Families 1..15 occupy high nibbles 0x10..0xF7; 0xF8..0xFF extends past the 4-bit nibble limit.
+    Dcf77Frame = 0xF8,   // Synchronized DCF77 minute (bits 0..58): decoded time/date (field), status/count (aux), raw bits payload.
+    Dcf77Fragment = 0xF9, // Pulses before the first 2 s minute-sync gap (Cut) or invalid runs.
+    SwdFrame = 0xFA,     // SWD request (field), ACK and bit count (aux), two 16-bit words for data.
+    SwdFragment = 0xFB,  // SWD request cut by the end of the capture.
 };
-constexpr unsigned protocolOf(uint8_t kind) { return kind >> 4; }
+constexpr unsigned protocolOf(uint8_t kind) {
+    if (kind == Dcf77Frame || kind == Dcf77Fragment) return 16u;
+    if (kind == SwdFrame || kind == SwdFragment) return 17u;
+    return unsigned(kind >> 4);
+}
 // DecodeEvent::flags above the base ones (Open 0, Cut 1, Continued 2, Glitch 3). One bit may name a
 // protocol's own case of a common meaning; the status code a table shows is in the comment.
 enum Flag : uint16_t {
@@ -81,6 +95,13 @@ inline unsigned elementBytes(uint8_t format) {
 // The segment group of a CONT chain sits in aux bits 24-31 of grouped events.
 constexpr unsigned GroupShift = 24;
 inline uint8_t groupOf(const DecodeEvent &e) { return uint8_t(e.aux >> GroupShift); }
+inline bool continuesGroup(const DecodeEvent &previous, const DecodeEvent &event) {
+    return (event.flags & DecodeEvent::Continued) && previous.kind == event.kind && groupOf(previous) == groupOf(event);
+}
+inline unsigned groupStart(const ResultSet &set, unsigned index) {
+    while (index && continuesGroup(set.event(index - 1), set.event(index))) --index;
+    return index;
+}
 
 constexpr uint32_t MinPointsPerBit = 5; // Below it every event is flagged FsLow.
 

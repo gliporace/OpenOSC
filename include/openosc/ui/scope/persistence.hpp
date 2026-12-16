@@ -1,6 +1,7 @@
 #pragma once
 #include "openosc/ui/scope/options.hpp"
 #include <algorithm>
+#include <cstddef>
 
 namespace openosc::plot {
 // The trails of a finite or infinite persistence and, for a graded channel (GitHub #85), its density
@@ -19,8 +20,14 @@ public:
     // One bit a pixel (three planes): an infinite persistence with no graded channel. Otherwise four.
     bool bits() const { return infinite() && !graded_; }
     // The graded channels (bit 0 CH1, bit 1 CH2): a change clears every plane (the layout may change).
-    void grade(uint8_t channels);
+    void grade(uint8_t channels, uint8_t phosphor = 0);
     bool graded(unsigned channel) const { return channel<2 && (graded_&(1U<<channel)); }
+    // These planes are replaced on each projection, including a reprojected HOLD.
+    bool phosphor() const { return phosphor_ != 0; }
+    bool phosphor(unsigned channel) const { return channel < 2 && (phosphor_ & (1U << channel)); }
+    bool accumulates() const { return graded_ != phosphor_; }
+    void clearPhosphor(unsigned channel) { if (phosphor(channel)) clearPlane(channel); }
+    void writePhosphor(unsigned channel, unsigned word, unsigned top, unsigned bottom, uint32_t *strip);
     // Density levels: 0 never crossed; a first crossing sets 2, and level n counts about 2^(n-2)
     // crossings. Each fresh record draws one gate (3..15, gate g with probability 2^-(g-2)): every
     // pixel it crosses below the gate steps up by one. So a path every record crosses climbs one
@@ -45,6 +52,12 @@ public:
     // Columns x to x+count-1, a range each: eight columns of a packed word step together, row by row.
     void spans(unsigned channel,unsigned x,const Range *ranges,unsigned count);
     static constexpr unsigned FinitePixelsPerWord=8, InfinitePixelsPerWord=32, FirstLevel=2, TopLevel=15;
+    // The bitmap's bytes, lent to a view that draws no trails and no density (the FFT waterfall,
+    // GitHub #571). Its model keeps the trails empty there, so nothing else writes them; clear()
+    // and resize() zero them, and leaving that view clears them before any trail is drawn.
+    uint8_t *bytes() { return reinterpret_cast<uint8_t *>(words_); }
+    const uint8_t *bytes() const { return reinterpret_cast<const uint8_t *>(words_); }
+    size_t byteCount() const { return sizeof words_; }
 private:
     void group(unsigned channel,unsigned x,const Range *ranges,unsigned count); // Within one packed word.
     void mark(unsigned channel, unsigned x, unsigned y);
@@ -67,7 +80,7 @@ private:
     uint32_t tickAt_=0;
     uint16_t duration_=0;
     uint8_t activeChannels_=0;
-    uint8_t graded_=0;
+    uint8_t graded_=0, phosphor_=0;
     uint32_t densityAt_[2]{}, random_=0x2545f491U;
     uint8_t densityClock_=0; // A bit per channel whose density clock has started.
     uint8_t gate_=FirstLevel+1, peak_[2]{};

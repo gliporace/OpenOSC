@@ -208,16 +208,7 @@ bool PreferencesJson::parse(const char *input, size_t bytes, Preferences &output
         candidate.millivolts[1] = channels[1];
     }
     auto meter = root["multimeter"].as<JsonObjectConst>();
-    if (meter.containsKey("function")) {
-        if (!meter["function"].is<const char *>())
-            return false;
-        unsigned function = 0;
-        while (function < MeterFunctionCount && std::strcmp(meter["function"], MeterFunctions[function].key))
-            ++function;
-        if (function == MeterFunctionCount)
-            return false;
-        candidate.meterFunction = function;
-    }
+    if (!InstrumentJson::readFunction(meter, "function", "function_exact", candidate.meterFunction)) return false;
     const auto generator = root["generator"].as<JsonObjectConst>();
     if (!number(generator, "frequency_millihz", candidate.generatorMillihertz) ||
         !number(generator, "duty_permille", candidate.generatorDutyPermille) ||
@@ -322,7 +313,7 @@ size_t PreferencesJson::encode(const Preferences &values, char *output, size_t c
     auto channels = document["scope"].createNestedArray("millivolts_per_division");
     channels.add(values.millivolts[0]);
     channels.add(values.millivolts[1]);
-    document["multimeter"]["function"] = MeterFunctions[values.meterFunction].key;
+    InstrumentJson::writeFunction(document.createNestedObject("multimeter"), "function", "function_exact", values.meterFunction);
     InstrumentJson::encode(document["scope"], document["multimeter"], values);
     document["generator"]["shape"] = generatorShapes[values.generatorShape];
     document["generator"]["frequency_millihz"] = values.generatorMillihertz;
@@ -343,5 +334,10 @@ size_t PreferencesJson::encode(const Preferences &values, char *output, size_t c
         return 0;
     return pretty ? serializeJsonPretty(document, output, capacity)
                   : serializeJson(document, output, capacity);
+}
+size_t PreferencesJson::encodeFile(const Preferences &values, char *output, size_t capacity) {
+    if (capacity <= MaxBytes) return 0;
+    if (const size_t bytes = encode(values, output, PrettyBytes + 1)) return bytes; // As v0.23.21 saved it.
+    return encode(values, output, MaxBytes + 1, false);
 }
 } // namespace openosc

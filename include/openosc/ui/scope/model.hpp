@@ -4,11 +4,13 @@
 #include "openosc/ui/scope/adaptive_choice.hpp"
 #include "openosc/ui/scope/viewport.hpp"
 #include "openosc/ui/scope/persistence.hpp"
+#include "openosc/ui/scope/waterfall.hpp"
 #include "openosc/acquisition/analysis.hpp"
 
 namespace openosc::plot {
 class Source;
 class ColumnCache;
+class Phosphor;
 // The screen's compact view of a time projection, for the fast readouts. Extrema are exact over
 // every record point the window covers; the series holds one record sample per display column
 // (its first point), or every point when the window shows fewer points than columns.
@@ -80,7 +82,6 @@ public:
     CursorReadout cursors() const;
     const Options &options() const { return options_; }
     const Viewport &viewport() const { return viewport_; }
-    bool sharesReadoutColumns() const { return readoutWidth_ == viewport_.width; }
     const scope::FrameMetadata &metadata() const { return metadata_; }
     const Axis &axis(unsigned channel) const { return axes_[channel <= MathView::TraceIndex ? channel : 0]; }
     const Storage &storage() const { return storage_; }
@@ -95,6 +96,8 @@ public:
     bool hasReference() const { return reference_; }
     int referenceOffset() const { return referenceOffset_; }
     unsigned xyCount() const { return xyCount_; }
+    // The next projection needs the samples themselves when grading is active.
+    unsigned phosphorMask() const;
     bool agePersistence(uint32_t now);
     // HOLD (GitHub #85): no record steps or ages a density plane, and the time held ages nothing after.
     void hold(bool held, uint32_t now);
@@ -105,15 +108,13 @@ public:
     // points, an edge Noise reject refused, a forced record) its configured pretrigger point (#65).
     bool triggerPlaced() const { return metadata_.triggered || metadata_.pretriggerKnown; }
     // The trigger's place: the crossing the window is placed by (Viewport::phaseQ16), else its index;
-    // untriggered, the record's pretrigger point.
-    int triggerX() const {
-        if (!metadata_.triggered && metadata_.pretriggerKnown) return viewport_.sampleX(metadata_.pretrigger);
-        return viewport_.positionX(int64_t(metadata_.triggerIndex) * 65536 - viewport_.phaseQ16);
-    }
+    // untriggered, the record's pretrigger point. Its column as of the last projection (issue #526).
+    int triggerX() const { return triggerX_; }
     int triggerY() const {
         return axes_[unsigned(triggerChannel_)].pixel(int32_t(triggerLevel_ * 256)) + positionOffset(unsigned(triggerChannel_));
     }
     scope::Channel triggerChannel() const { return triggerChannel_; }
+    double triggerLevel() const { return triggerLevel_; } // In the shown record's codes (trigger()).
     const scope::SpectrumResult &spectrum() const { return spectrum_.result; }
     // The shown FFT magnitudes in codes, bins 0 .. spectrum().bins - 1 at spectrum().binHz each: the
     // power mean of spectrum().averaged frames (GitHub #335).
@@ -129,14 +130,25 @@ public:
         return options_.spectrum.thd && spectrumCurrent() ? spectrumThd_ : scope::SpectrumThd{};
     }
     double spectrumFrequency(unsigned permille) const;
+    // The FFT waterfall's rows (GitHub #571) in the persistence bitmap, which that view borrows.
+    // Model keeps no state of its own for them (its size is the stack budget's).
+    WaterfallHistory waterfall() const { return {storage_.persistence.bytes(), storage_.persistence.byteCount()}; }
+    // The waterfall's rows changed since the last call (whole in another view), for the repaint.
+    WaterfallHistory::Change takeWaterfallRows();
 
 private:
-    bool projectTime(const scope::FrameView &frame, bool fresh, uint32_t now, const ColumnCache *cache);
+    int64_t triggerPosition() const { // The Q16 record position triggerX marks.
+        if (!metadata_.triggered && metadata_.pretriggerKnown) return int64_t(metadata_.pretrigger) * 65536;
+        return int64_t(metadata_.triggerIndex) * 65536 - viewport_.phaseQ16;
+    }
+    bool projectTime(const scope::FrameView &frame, bool fresh, uint32_t now, const ColumnCache *cache,
+                     Phosphor *light = nullptr);
+    bool projectPhosphor(const scope::FrameView &frame, bool fresh, uint32_t now, const ColumnCache *cache);
     // Reduction::Adaptive: each trace's columns become their averages unless they hold a whole
     // swing or a narrow excursion (excursion: the largest high - low - |last - first| of a column).
     void adapt(const int32_t (&excursion)[2], bool fresh, uint32_t now);
     // bands: the robust estimate of each channel, from the columns when aggregated; completed here.
-    void screenSeries(const scope::FrameView &frame, const Viewport &window, const Source &source, scope::BandEstimate (&bands)[2]);
+    void screenSeries(const scope::FrameView &frame, const Source &source, scope::BandEstimate (&bands)[2]);
     bool projectXY(const scope::FrameView &frame);
     // continuing: a new frame in the shown spectrum's context, which joins its mean (FFT averages).
     bool projectSpectrum(const scope::FrameView &frame, bool recalculate, bool continuing);
@@ -150,7 +162,6 @@ private:
     scope::FrameMetadata metadata_;
     Statistics statistics_;
     unsigned xyCount_ = 0;
-    uint16_t readoutWidth_ = 0;
     int16_t positionOffsets_[2]{};
     int16_t referenceOffset_ = 0;
     uint8_t mathScaleStep_ = 0;
@@ -163,6 +174,7 @@ private:
     double firstBin_=0,binSpan_=0;
     double mathPerDivision_ = 0;
     scope::Channel triggerChannel_ = scope::Channel::Ch1;
+    int16_t triggerX_ = 0; // In the padding before triggerLevel_: Model keeps its size (the stack budget).
     double triggerLevel_ = 0;
     CursorLine cursorFocus_ = CursorLine::None;
     unsigned frontChannel_ = 0; // As the controller's first selection.

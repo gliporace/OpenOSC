@@ -29,15 +29,25 @@ void ApplicationController::plotKeys(uint32_t keys, uint32_t now, bool fine) {
         view_.properties(list, navigator_);
         return;
     }
-    if (list.listing()) { // The section list: Open shows a section, Back goes up.
-        using Outcome = ui::PropertyNavigator::Outcome;
-        const auto outcome = navigator_.keys(keys, list);
-        if (outcome == Outcome::Back) { backPanel(); return; }
-        if (outcome == Outcome::Open || outcome == Outcome::Activate) {
-            plotControls_.group = plot::Controls::Group(navigator_.row());
-            plotControls_.listing = false;
-            navigator_.reset();
+    if (list.listing()) { // Display's list: View taken at once, a page opens, F2 the cursor settings, Back goes up.
+        if (scopeMenuKeys(keys, now)) return;
+        const auto key = fieldKeys(keys, list, now);
+        if (key == FieldKey::Committed) {
+            applyDisplay(plot::Controls::View, now);
+            view_.properties(ui::DisplayProperties(plotControls_, fine), navigator_);
+            return;
         }
+        if (key != FieldKey::Open) return;
+        using Entry = ui::DisplayProperties::Entry;
+        const auto entry = Entry(navigator_.row());
+        if (entry == Entry::Layout || entry == Entry::Colors) { // Their own panels; Back returns here.
+            pushScopeReturn();
+            openScopeLooks(entry == Entry::Colors);
+            return;
+        }
+        plotControls_.group = ui::DisplayProperties::group(entry);
+        plotControls_.listing = false;
+        navigator_.reset();
         view_.properties(ui::DisplayProperties(plotControls_, fine), navigator_);
         return;
     }
@@ -55,6 +65,11 @@ bool ApplicationController::applyDisplay(unsigned row, uint32_t now, const MenuR
         const bool centered = centerTrigger(now, remote);
         plotControls_.options = view_.waveform().options();
         return centered;
+    }
+    if (row == plot::Controls::ResetPan) { // As Analyze > Position & reset > Reset pan.
+        resetPan(now);
+        plotControls_.options = view_.waveform().options();
+        return true;
     }
     const auto refuse = [&](const char *why) {
         view_.notify(Tooltip::Unavailable, why, now);
@@ -94,11 +109,12 @@ bool ApplicationController::applyDisplay(unsigned row, uint32_t now, const MenuR
         plotControls_.options.spectrum.channel ^= 1;
     if (remote && plot::XyMode::crossed(widget.options().mode, plotControls_.options.mode)) remote->releaseCapture();
     if (!changePlotMode(plotControls_.options,widget.options().mode,now)) return refuse(tr(TextId::MsgFinishDataTransferFirst));
-    if (row == plot::Controls::FftSource && plotControls_.options.mode == plot::Mode::Spectrum) {
+    if (row == plot::Controls::FftSource && plotControls_.options.spectrumOnly()) {
         plotControls_.channel = plotControls_.options.spectrum.channel;
         plotControls_.options.cursors.channel = plotControls_.channel;
     }
     widget.configure(plotControls_.options);
+    if (row == plot::Controls::Pan) keepHeldPan();
     selectedChannel_ = plotControls_.channel;
     plotControls_.options = widget.options(); // As the view took it (X-Y adds its own).
     queuePlotSave(now);

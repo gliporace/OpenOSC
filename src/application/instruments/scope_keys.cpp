@@ -75,16 +75,7 @@ void ApplicationController::cycleScopeTrace(plot::Focus focus) {
         mathSelected_ = true;
     } else if (channelShown(selectedChannel_ ^ 1)) selectedChannel_ ^= 1;
 }
-void ApplicationController::openMath() {
-    for (unsigned c = 0; c < 2; ++c) plotControls_.enabled[c] = channelShown(c);
-    plotControls_.options = view_.waveform().options();
-    plotControls_.view = view_.channelView();
-    plotControls_.channel = selectedChannel_;
-    plotControls_.open(plot::Controls::MathCoupling);
-    analyzeRow_ = ~0U;
-    sectionDirect_ = true;
-    openPanel(Panel::Display, ui::DisplayProperties(plotControls_), plotControls_.index(plot::Controls::MathCoupling));
-}
+void ApplicationController::openMath() { openDisplaySection(plot::Controls::Group::Math, plot::Controls::MathCoupling); }
 // The active line has to be one that is drawn: follow every change of the cursor mode or view.
 void ApplicationController::syncCursorFocus() {
     if (focus_ != plot::Focus::Cursor) return;
@@ -92,9 +83,6 @@ void ApplicationController::syncCursorFocus() {
     if (!plot::CursorControl::available(options)) { setScopeFocus(plot::Focus::Scale); return; }
     cursors_.sync(options.cursors);
     setScopeFocus(plot::Focus::Cursor);
-}
-void ApplicationController::openAnalyze(unsigned row) {
-    openPanel(Panel::Analyze, ui::ScopeActions(view_.waveform().options()), row);
 }
 void ApplicationController::enterCursors(uint32_t now) {
     auto cursors = view_.waveform().options().cursors;
@@ -157,6 +145,15 @@ void ApplicationController::beginHeldView() {
     heldViewActive_ = true;
     heldViewRelease_ = data_.scopeHoldReleases();
 }
+// The Horizontal position control (the Position card's Left/Right, DISPLAY's row) sets the pan RUN
+// keeps, as F2's reset does; Zoom & Pan only explores the held record. The pan is a share of the
+// record from its trigger reference, so the held value places the next records the same way.
+bool ApplicationController::keepHeldPan() {
+    const int32_t pan = view_.waveform().options().panPpb;
+    if (!heldViewActive_ || heldView_.panPpb == pan) return false;
+    heldView_.panPpb = pan;
+    return true;
+}
 int ApplicationController::triggerStep(int direction, bool fine) {
     constexpr unsigned DoubleEvery = 8, MaxRepeats = 3 * DoubleEvery;
     triggerRepeats_ = fine || direction != triggerSign_ ? 0 : std::min<unsigned>(MaxRepeats, triggerRepeats_ + 1);
@@ -174,7 +171,7 @@ void ApplicationController::followNextCapture() {
     const auto &request = data_.scopeRequest();
     const auto &next = data_.scopeMetadata();
     const auto &current = view_.waveform().options();
-    const bool held = data_.scopeHeld() && model.hasFrame() && current.mode != plot::Mode::Spectrum;
+    const bool held = data_.scopeHeld() && model.hasFrame() && !current.spectrumOnly();
     if (!held && !current.heldTimebaseNs && !current.channels[0].heldMillivoltsAtTip && !current.channels[1].heldMillivoltsAtTip)
         return;
     auto options = current;
@@ -229,11 +226,12 @@ void ApplicationController::moveTrace(uint32_t keys, uint32_t now, bool fine) {
         if (fine) view_.notify(Tooltip::Unavailable, tr(TextId::MsgNoRecordToMove), now); // Once per press: a held key repeats silently.
         horizontal = 0;
     }
+    auto run = heldView_; // Held: the view RUN returns to, with the staged move.
     const auto change = focus_ == plot::Focus::Zoom // Pan only: no channel moves.
         ? plot::TraceMove::Change{false, plot::TraceMove::pan(options, horizontal, &model, false)}
         : plot::TraceMove::apply(request, options, mathSelected_ ? plot::MathView::TraceIndex : selectedChannel_,
                                  held, horizontal, axis(keys, Keypad::Up, Keypad::Down), fine,
-                                 &model);
+                                 &model, held ? &run : nullptr);
     const auto trace = [&](unsigned channel) {
         return channel == plot::MathView::TraceIndex ? options.mathView.positionPermille != currentOptions.mathView.positionPermille
              : options.channels[channel].positionPermille != currentOptions.channels[channel].positionPermille;
@@ -241,15 +239,22 @@ void ApplicationController::moveTrace(uint32_t keys, uint32_t now, bool fine) {
     unsigned channel = mathSelected_ ? plot::MathView::TraceIndex : selectedChannel_;
     if (options.mode == plot::Mode::XY)
         channel = request.frontend.position[1] != currentRequest.frontend.position[1] || trace(1) ? 1 : 0;
-    const bool digitalMoved = trace(channel);
     const bool analogMoved = channel < 2 && request.frontend.position[channel] != currentRequest.frontend.position[channel];
     const bool panMoved = options.panPpb != currentOptions.panPpb;
-    const bool applied = !change.request || applyEdited(request, now);
+    // Held, the move is staged for RUN (issue #501); a finished Single is not armed by it.
+    const bool applied = !change.request ||
+        (held ? applyFollowing(request, now, ScopeApply::StageIfHeld) : applyEdited(request, now));
     if (!applied) view_.notify(Tooltip::Unavailable, tr(TextId::MsgFinishDataTransferFirst), now);
-    if (change.view) {
-        view_.waveform().configure(options);
-        if (!held) queuePlotSave(now);
+    bool runMoved = false;
+    if (held && channel < 2 && options.mode != plot::Mode::XY) {
+        if (!applied) options.channels[channel].positionPermille = currentOptions.channels[channel].positionPermille;
+        else if ((runMoved = run.channels[channel].positionPermille != heldView_.channels[channel].positionPermille))
+            heldView_.channels[channel].positionPermille = run.channels[channel].positionPermille;
     }
+    const bool digitalMoved = trace(channel);
+    if (change.view) view_.waveform().configure(options);
+    const bool panKept = held && panMoved && focus_ != plot::Focus::Zoom && keepHeldPan();
+    if ((change.view && !held) || runMoved || panKept) queuePlotSave(now);
     if (!scopeAdjustmentsEnabled()) return;
     if (digitalMoved || (analogMoved && applied)) scopePositionAdjustment(channel, options, held, now);
     else if (panMoved) scopePanAdjustment(options.panPpb, now);
@@ -302,14 +307,6 @@ void ApplicationController::scopeKeys(uint32_t keys, uint32_t now, bool fine, ui
     }
     syncCursorFocus();
     syncZoomFocus();
-    const auto openTrigger=[&] {
-        triggerEditor_.begin(data_.scopeRequest().trigger);
-        triggerEditor_.channelView(view_.channelView());
-        triggerEditor_.sources(data_.scopeRequest().frontend.enabled[0], data_.scopeRequest().frontend.enabled[1]);
-        triggerEditor_.calibration(data_.scopeMetadata());
-        markTriggerEditor();
-        openPanel(Panel::Trigger, triggerEditor_);
-    };
     // F3 (issue #95): from another card only the Trigger card; on it each tap the next mode, Auto,
     // Normal, Single (held: staged for the next RUN). The source is in its menu.
     if (keys & Keypad::F3) {
@@ -319,7 +316,8 @@ void ApplicationController::scopeKeys(uint32_t keys, uint32_t now, bool fine, ui
     }
     if (keys & Keypad::Menu) { // Zoom & Pan: the menu of the card it came from.
         const auto card = focus_ == plot::Focus::Zoom ? zoomReturn_ : focus_;
-        if (card == plot::Focus::Trigger) { openTrigger(); return; }
+        beginScopeMenu(); // Back from its first level: the waveform.
+        if (card == plot::Focus::Trigger) { beginTriggerEditor(); openPanel(Panel::Trigger, triggerEditor_); return; }
         if (card == plot::Focus::Cursor) { openAnalyze(ui::ScopeActions::Cursors); return; }
         if (mathSelected_) { openMath(); return; }
         openChannel();
@@ -332,7 +330,7 @@ void ApplicationController::scopeKeys(uint32_t keys, uint32_t now, bool fine, ui
             cursors_.next(cursors);
             setScopeFocus(plot::Focus::Cursor);
         } else if (plot::CursorControl::available(view_.waveform().options())) enterCursors(now);
-        else openAnalyze(0);
+        else { beginScopeMenu(); openAnalyze(ui::ScopeActions::Display); } // Its first row.
         return;
     }
     holdKeys(keys, now);
@@ -477,6 +475,7 @@ bool ApplicationController::scopeHoldKeys(uint32_t holds, uint32_t now) {
     if (autoBusy() || data_.zeroBusy()) return true; // Taken: the stroke is spent, nothing happens.
     followShownChannel();
     syncCursorFocus();
+    beginScopeMenu(); // A menu a hold opens: Back returns to the waveform.
     if (holds & Keypad::F1) {
         if (mathSelected_) openMath();
         else openProbe(now);
@@ -487,30 +486,30 @@ bool ApplicationController::scopeHoldKeys(uint32_t holds, uint32_t now) {
     dataRefresh_ = true;
     return true;
 }
+// CHANNEL on the page and row of an editor row (ui::ChannelEditor::Row).
 void ApplicationController::openChannel(unsigned row) {
     channelEditor_.begin(data_.scopeRequest(), view_.waveform().options(), selectedChannel_);
     channelEditor_.channelView(view_.channelView());
-    openPanel(Panel::Channel, channelEditor_, row);
+    const auto page = ui::ChannelMenu::pageOf(row);
+    scopePage_ = uint8_t(page);
+    probeShortcut_ = false; // The F1 hold's Probe list ends on the Probe row, as a MENU on it.
+    const auto menu = channelMenu(page);
+    const unsigned index = menu.index(row);
+    openPanel(Panel::Channel, menu, index < menu.count() ? index : 0);
 }
 void ApplicationController::openProbe(uint32_t now) {
     openChannel(ui::ChannelEditor::Probe);
-    fieldKeys(Keypad::Menu, channelEditor_, now); // Its choices open: Up/Down, MENU takes one, F4 keeps the ratio.
+    auto menu = channelMenu(ui::ChannelMenu::Page::Root);
+    fieldKeys(Keypad::Menu, menu, now); // Its choices open: Up/Down, MENU takes one, F4 keeps the ratio.
 }
 // The editor of the saved destination, opened for review: nothing is applied until a field is
 // committed there, and Back returns to the waveform.
 void ApplicationController::openShortcut(uint32_t) {
     using Shortcut = ScopeKeys::Shortcut;
-    analyzeRow_ = ~0U;
     switch (const auto destination = prefs_.scope.keys.destination()) {
-    case Shortcut::Measurements:
-        measurementEditor_.begin(prefs_.scope.measurements, view_.channelView());
-        openPanel(Panel::Measurements, measurementEditor_);
-        return;
+    case Shortcut::Measurements: openMeasurements(); return;
     case Shortcut::Acquisition: case Shortcut::RecordMemory:
-        acquisitionEditor_.begin(data_.scopeRequest(), view_.waveform().options(), selectedChannel_);
-        acquisitionEditor_.snapshot(view_.waveform().model().metadata());
-        openPanel(Panel::Acquisition, acquisitionEditor_,
-                  destination == Shortcut::RecordMemory ? ui::AcquisitionEditor::Memory : ui::AcquisitionEditor::Timebase);
+        openAcquisition(destination == Shortcut::RecordMemory ? ui::AcquisitionEditor::Memory : ui::AcquisitionEditor::Timebase);
         return;
     case Shortcut::Interleave: // Settings > Device > Performance, where the board has that control.
         state_.settingsOpen = true;
@@ -518,14 +517,8 @@ void ApplicationController::openShortcut(uint32_t) {
         navigator_.reset(settingsMenu_.selected());
         showSettings();
         return;
-    default: // Cursor settings: Analyze > Display > Cursors, its section only.
-        for (unsigned c = 0; c < 2; ++c) plotControls_.enabled[c] = channelShown(c);
-        plotControls_.view = view_.channelView();
-        plotControls_.options = view_.waveform().options(); plotControls_.channel = selectedChannel_;
-        plotControls_.options.cursors.channel = selectedChannel_;
-        plotControls_.group = plot::Controls::Group::Cursors; plotControls_.listing = false;
-        sectionDirect_ = true; // Back closes the section (analyzeRow_ none).
-        openPanel(Panel::Display, ui::DisplayProperties(plotControls_));
+    default: // Cursor settings: Analyze > Display > Cursor settings, its section only (Back: the Cursor card).
+        openDisplaySection(plot::Controls::Group::Cursors);
         return;
     }
 }

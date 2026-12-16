@@ -10,7 +10,7 @@ namespace openosc::ui {
 namespace {
 using Layout = ScopeFooterLayout;
 // Shares of a channel's colour over the background: the panel's fill, its frame, a tag.
-constexpr uint8_t Fill = 28, Frame = 96, Tag = 140;
+constexpr uint8_t Fill = 28, Frame = 128, Tag = 140;
 uint32_t mix(uint32_t color, uint32_t background, uint8_t share) {
     return lv_color_to_u32(lv_color_mix(lv_color_hex(color), lv_color_hex(background), share)) & 0xffffff;
 }
@@ -80,7 +80,7 @@ bool ScopeFooter::replan() {
     bool spectrum = false, scales = false;
     if (model_) {
         for (unsigned c = 0; c < 2; ++c) enabled[c] = model_->metadata().channels[c].enabled;
-        spectrum = model_->options().mode == plot::Mode::Spectrum;
+        spectrum = model_->options().spectrumOnly();
         scales = model_->options().showScale;
     } else if (countersValid_) for (unsigned c = 0; c < 2; ++c) enabled[c] = counters_.enabled & (1U << c);
     return pages_.plan(selection_, enabled, spectrum, scales);

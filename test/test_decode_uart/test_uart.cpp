@@ -1,5 +1,10 @@
 // UART decoder (src/decode/protocols/uart.cpp) on synthetic lines: 1 MS/s, 100 kBd, 10 points a bit.
 #include "openosc/decode/protocols/uart.hpp"
+#include "openosc/decode/settings.hpp"
+#include "openosc/decode/table_history.hpp"
+#include "openosc/decode/table_text.hpp"
+#include <cstring>
+#include <memory>
 #include <unity.h>
 #include <vector>
 
@@ -305,6 +310,254 @@ void test_invalid_configuration_is_refused() {
     o.baud = 1000000; // One point a bit: below the two points a bit the clock needs.
     TEST_ASSERT_FALSE(decoder.configure(o, Fs));
 }
+void test_uart_ascii_formatting_and_settings() {
+    // Printable ASCII, common control escapes, and non-ASCII fallback (\xHH).
+    const auto line = characters({'H', 'i', 0x00, '\t', '\n', '\r', 0x7F, 0xFF});
+    decode(line, options8N1());
+    TEST_ASSERT_EQUAL_UINT32(1, result.count());
+
+    char val[16];
+    TableText::value(result, 0, 0, val, sizeof val, false);
+    TEST_ASSERT_EQUAL_STRING("48", val);
+    TableText::value(result, 0, 0, val, sizeof val, true);
+    TEST_ASSERT_EQUAL_STRING("H", val);
+    TableText::value(result, 0, 2, val, sizeof val, true);
+    TEST_ASSERT_EQUAL_STRING("\\0", val);
+    TableText::value(result, 0, 3, val, sizeof val, true);
+    TEST_ASSERT_EQUAL_STRING("\\t", val);
+    TableText::value(result, 0, 4, val, sizeof val, true);
+    TEST_ASSERT_EQUAL_STRING("\\n", val);
+    TableText::value(result, 0, 5, val, sizeof val, true);
+    TEST_ASSERT_EQUAL_STRING("\\r", val);
+    TableText::value(result, 0, 6, val, sizeof val, true);
+    TEST_ASSERT_EQUAL_STRING("\\x7F", val);
+    TableText::value(result, 0, 7, val, sizeof val, true);
+    TEST_ASSERT_EQUAL_STRING("\\xFF", val);
+    for (const bool ascii : {false, true}) // The strip places a word by its width before formatting it.
+        for (unsigned k = 0; k < 8; ++k) {
+            TableText::value(result, 0, k, val, sizeof val, ascii);
+            TEST_ASSERT_EQUAL_UINT(std::strlen(val), TableText::valueWidth(result, 0, k, ascii));
+        }
+
+    char lbl[32];
+    TableText::label(result, 0, lbl, sizeof lbl, 18, true);
+    TEST_ASSERT_EQUAL_STRING("Hi\\0\\t\\n\\r\\x7F\\xFF", lbl);
+    TableText::label(result, 0, lbl, sizeof lbl, 7, true);
+    TEST_ASSERT_EQUAL_STRING("Hi\\0\\t~", lbl);
+
+    TableText::Line rowHex, rowAscii;
+    TableText::row(result, 0, TableText::unit(result), false, rowHex, false);
+    TableText::row(result, 0, TableText::unit(result), false, rowAscii, true);
+    TEST_ASSERT_NOT_NULL(std::strstr(rowHex, "48 69 00"));
+    TEST_ASSERT_NOT_NULL(std::strstr(rowAscii, "Hi\\0\\t\\n\\r\\x7F\\xFF"));
+
+    // 9-bit non-ASCII value uses 3 hex digits (\x141).
+    Line line9;
+    line9.hold(1, 20);
+    line9.character(0x141, 9, -1, 1);
+    line9.hold(1, 20);
+    auto opts9 = options8N1();
+    opts9.format.dataBits = 9;
+    decode(line9, opts9);
+    TableText::value(result, 0, 0, val, sizeof val, true);
+    TEST_ASSERT_EQUAL_STRING("\\x141", val);
+    TEST_ASSERT_EQUAL_UINT(5, TableText::valueWidth(result, 0, 0, true));
+    TEST_ASSERT_EQUAL_UINT(3, TableText::valueWidth(result, 0, 0, false));
+
+    // Settings: toggling uart.ascii is valid and preserves Settings::hash().
+    Settings s;
+    TEST_ASSERT_TRUE(s.valid());
+    const uint32_t h0 = s.hash();
+    s.uart.ascii = 1;
+    TEST_ASSERT_TRUE(s.valid());
+    TEST_ASSERT_EQUAL_UINT32(h0, s.hash());
+    s.uart.ascii = 2;
+    TEST_ASSERT_FALSE(s.valid());
+}
+
+namespace {
+// The RS-485 framing of options8N1 (100 kBd 8N1), in ASCII or Hex.
+UartSettings rs485Uart(bool ascii) {
+    UartSettings uart;
+    uart.baud = options8N1().baud; uart.ascii = ascii;
+    return uart;
+}
+// The published RS-485 result of a record of `line`; triggered when `triggered`, else an AUTO record
+// (untriggered: another trigger index and fingerprint, GitHub #477 bench).
+void rs485Record(ResultSet &set, const Line &line, uint32_t sequence, bool triggered, uint32_t settingsHash = 77, uint32_t generation = 1) {
+    RecordKey key;
+    key.generation = generation; key.sequence = sequence; key.timestampUs = uint64_t(sequence) * 62500;
+    key.samples = uint32_t(line.levels.size()); key.fingerprint = triggered ? 0x0F1738F4u : 0xB745BFA7u; key.valid = true;
+    UartDecoder decoder;
+    TEST_ASSERT_TRUE(decoder.configure(options8N1(), Fs));
+    set.reset(key, settingsHash, Protocol::Rs485);
+    decoder.start(set, line.levels.front());
+    const auto t = line.transitions();
+    decoder.feed(t.data(), unsigned(t.size()), set);
+    decoder.finish(uint32_t(line.levels.size()), set);
+    set.samplesPerSecond = Fs; set.triggered = triggered; set.triggerIndex = triggered ? 20 * PointsPerBit : 0;
+    set.samples = set.processed = uint32_t(line.levels.size());
+    set.status = DecodeStatus::Done;
+}
+// A record of "1\r\n" between whole frames of idle when `burst`, else of idle only.
+void rs485Result(ResultSet &set, uint32_t sequence, bool burst, uint32_t settingsHash = 77, uint32_t generation = 1) {
+    Line line;
+    line.hold(1, 20);
+    if (burst) for (const uint16_t c : {uint16_t('1'), uint16_t('\r'), uint16_t('\n')}) line.character(c, 8, -1, 1);
+    line.hold(1, 20);
+    rs485Record(set, line, sequence, burst, settingsHash, generation);
+}
+// The levels of `line` from bit `from` to bit `to`: a record that begins or ends inside it.
+Line slice(const Line &line, uint32_t from, uint32_t to) {
+    Line part;
+    part.levels.assign(line.levels.begin() + from * PointsPerBit, line.levels.begin() + to * PointsPerBit);
+    return part;
+}
+} // namespace
+// GitHub #477: 1/s "1\r\n" between AUTO records without events. Each published burst adds its row
+// once, labelled "hist" once an empty record is on show; at most 12 rows; a result already on show
+// when the list starts or resumes is not added; other settings, generation or data format restart it.
+void test_rs485_table_history_keeps_sparse_rows() {
+    auto burst = std::make_unique<ResultSet>(), idle = std::make_unique<ResultSet>();
+    TableHistory history;
+    uint32_t revision = 5, sequence = 1;
+    rs485Result(*burst, sequence++, true);
+    history.observe(burst.get(), revision, rs485Uart(true)); // Already on show: a baseline.
+    TEST_ASSERT_EQUAL_UINT(0, history.rows(revision + 1));
+    rs485Result(*idle, sequence++, false);
+    history.observe(idle.get(), ++revision, rs485Uart(true));
+    TEST_ASSERT_EQUAL_UINT(0, history.rows(revision));
+
+    rs485Result(*burst, sequence++, true);
+    const uint8_t before = history.version();
+    history.observe(burst.get(), ++revision, rs485Uart(true));
+    TEST_ASSERT_NOT_EQUAL(before, history.version());
+    TEST_ASSERT_EQUAL_UINT(0, history.rows(revision)); // Its own row is the live one.
+    history.observe(burst.get(), revision, rs485Uart(true));       // The same publication: once.
+    rs485Result(*idle, sequence++, false);
+    history.observe(idle.get(), ++revision, rs485Uart(true));
+    TEST_ASSERT_EQUAL_UINT(1, history.rows(revision));
+    TableText::Line row, live;
+    history.row(0, row);
+    TableText::row(*burst, 0, TableText::unit(*burst), false, live, true);
+    TEST_ASSERT_EQUAL_MEMORY("      hist ", row, TableText::Time + 2); // Never selected, no time of its own.
+    TEST_ASSERT_EQUAL_STRING(live + TableText::Time + 2, row + TableText::Time + 2); // ID, DATA, status as published.
+    TEST_ASSERT_NOT_NULL(std::strstr(row, "1\\r\\n"));
+    history.observe(idle.get(), ++revision, rs485Uart(true));   // Records without events: the list stands.
+    TEST_ASSERT_EQUAL_UINT(1, history.rows(revision));
+
+    for (int i = 0; i < 14; ++i) {
+        rs485Result(*burst, sequence++, true);
+        history.observe(burst.get(), ++revision, rs485Uart(true));
+        rs485Result(*idle, sequence++, false);
+        history.observe(idle.get(), ++revision, rs485Uart(true));
+    }
+    TEST_ASSERT_EQUAL_UINT(TableHistory::Rows, history.rows(revision));
+
+    // HOLD or a trace: paused; the result on show at the resume is not added.
+    history.pause();
+    rs485Result(*burst, sequence++, true);
+    history.observe(burst.get(), ++revision, rs485Uart(true));
+    rs485Result(*idle, sequence++, false);
+    history.observe(idle.get(), ++revision, rs485Uart(true));
+    TEST_ASSERT_EQUAL_UINT(TableHistory::Rows, history.rows(revision));
+
+    history.observe(idle.get(), revision, rs485Uart(false)); // Hex: the formatted rows are of another format.
+    TEST_ASSERT_EQUAL_UINT(0, history.rows(revision));
+    rs485Result(*burst, sequence++, true);
+    history.observe(burst.get(), ++revision, rs485Uart(false));
+    rs485Result(*idle, sequence++, false, 78); // Other settings.
+    history.observe(idle.get(), ++revision, rs485Uart(false));
+    TEST_ASSERT_EQUAL_UINT(0, history.rows(revision));
+    rs485Result(*burst, sequence++, true, 78);
+    history.observe(burst.get(), ++revision, rs485Uart(false));
+    history.observe(nullptr, ++revision, rs485Uart(false)); // A clear (a new source).
+    TEST_ASSERT_EQUAL_UINT(0, history.rows(revision));
+    rs485Result(*burst, sequence++, true, 78, 2);
+    history.observe(burst.get(), ++revision, rs485Uart(false));
+    rs485Result(*idle, sequence++, false, 78, 2);
+    history.observe(idle.get(), ++revision, rs485Uart(false));
+    TEST_ASSERT_EQUAL_UINT(1, history.rows(revision)); // After a clear, the next result is new.
+    history.row(0, row);
+    TEST_ASSERT_NOT_NULL(std::strstr(row, "31 0D 0A"));
+}
+
+// GitHub #477 follow-up: "123456\r\n" (80 bits) at 1/s in AUTO records shorter than it. A record that
+// begins or ends inside a message holds a slice ("12", "23", a fragment, an unsure FE): its rows stay
+// live, are never listed, and cut() says why. A whole message in a long enough record is one listed row.
+void test_rs485_table_history_lists_whole_messages() {
+    const char *message = "123456\r\n";
+    Line burst; // 20 bits of idle, the 80 bits of the message, 30 bits of idle.
+    burst.hold(1, 20);
+    for (const char *c = message; *c; ++c) burst.character(uint8_t(*c), 8, -1, 1);
+    burst.hold(1, 30);
+    Line idleLine;
+    idleLine.hold(1, 60);
+    auto set = std::make_unique<ResultSet>(), idle = std::make_unique<ResultSet>();
+    rs485Record(*idle, idleLine, 0, false);
+    TableHistory history;
+    uint32_t revision = 1, sequence = 1;
+    history.observe(idle.get(), revision, rs485Uart(true)); // The baseline.
+    const auto record = [&](const Line &line) {
+        rs485Record(*set, line, sequence++, true);
+        history.observe(set.get(), ++revision, rs485Uart(true));
+        rs485Record(*idle, idleLine, sequence++, false);
+        history.observe(idle.get(), ++revision, rs485Uart(true));
+    };
+
+    // Slices as in the reporter's video: from inside "1" to inside "4" ("23" between two fragments),
+    // from the idle into "3" ("12" and a fragment), from inside "5" to the end (an unsure "\n" after FE),
+    // and from inside the idle to the end of "2" (no frame of idle after "12": it may go on).
+    for (const auto &part : {slice(burst, 25, 55), slice(burst, 15, 45), slice(burst, 65, 130), slice(burst, 10, 40)}) {
+        record(part);
+        TEST_ASSERT_TRUE(set->count() > 0); // The record's own rows: live, as decoded.
+        TEST_ASSERT_EQUAL_UINT(0, history.rows(revision));
+        TEST_ASSERT_TRUE(history.cut());
+    }
+    rs485Record(*idle, idleLine, sequence++, false);
+    history.observe(idle.get(), ++revision, rs485Uart(true)); // Records without events keep the line.
+    TEST_ASSERT_TRUE(history.cut());
+
+    // The whole message: one row with all eight characters, and the cut line goes.
+    const uint8_t version = history.version();
+    record(burst);
+    TEST_ASSERT_NOT_EQUAL(version, history.version());
+    TEST_ASSERT_FALSE(history.cut());
+    TEST_ASSERT_EQUAL_UINT(1, history.rows(revision));
+    TableText::Line row;
+    history.row(0, row);
+    TEST_ASSERT_NOT_NULL(std::strstr(row, "123456\\r\\n"));
+    TEST_ASSERT_NULL(std::strchr(row, '?')); // Known phase: its status is "ok".
+    TEST_ASSERT_NOT_NULL(std::strstr(row, " ok"));
+
+    // Repeated: two whole messages add two rows and a trailing slice sets the warning.
+    Line twice;
+    twice.hold(1, 20);
+    for (int n = 0; n < 2; ++n) {
+        for (const char *c = message; *c; ++c) twice.character(uint8_t(*c), 8, -1, 1);
+        twice.hold(1, 25);
+    }
+    for (const char *c = message; *c && c < message + 3; ++c) twice.character(uint8_t(*c), 8, -1, 1);
+    record(twice);
+    TEST_ASSERT_EQUAL_UINT(3, history.rows(revision));
+    TEST_ASSERT_TRUE(history.cut());
+
+    // A framing error inside a whole message is the line's: listed with its own status, not a cut.
+    Line framing;
+    framing.hold(1, 20);
+    for (const char *c = message; *c; ++c) framing.character(uint8_t(*c), 8, -1, c == message + 2 ? 0 : 1);
+    framing.hold(1, 30);
+    record(framing);
+    TEST_ASSERT_TRUE(history.rows(revision) > 3);
+    TEST_ASSERT_FALSE(history.cut());
+
+    // A clear drops the cut line with the rows.
+    record(slice(burst, 25, 55));
+    TEST_ASSERT_TRUE(history.cut());
+    history.observe(nullptr, ++revision, rs485Uart(true));
+    TEST_ASSERT_FALSE(history.cut());
+    TEST_ASSERT_EQUAL_UINT(0, history.rows(revision));
+}
 
 int main() {
     UNITY_BEGIN();
@@ -324,5 +577,8 @@ int main() {
     RUN_TEST(test_autobaud_glitch_is_not_undersampled);
     RUN_TEST(test_autobaud_well_sampled_is_not_undersampled);
     RUN_TEST(test_autobaud_two_characters_pass_no_rate);
+    RUN_TEST(test_uart_ascii_formatting_and_settings);
+    RUN_TEST(test_rs485_table_history_keeps_sparse_rows);
+    RUN_TEST(test_rs485_table_history_lists_whole_messages);
     return UNITY_END();
 }

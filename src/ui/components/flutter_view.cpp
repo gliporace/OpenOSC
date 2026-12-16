@@ -13,7 +13,8 @@
 namespace openosc::ui {
 #ifdef OPENOSC_APPLICATION
 namespace {
-alignas(8) __attribute__((section(".bode"))) unsigned char viewStorage[sizeof(FlutterView)];
+// In DTCM's .bss: ITCM is full (the analysis slot, the decoder's workspace, Glow, the DMM session recorder).
+alignas(8) unsigned char viewStorage[sizeof(FlutterView)];
 FlutterView *viewInstance = nullptr;
 } // namespace
 FlutterView &flutterView() {

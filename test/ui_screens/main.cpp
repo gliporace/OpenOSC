@@ -1,7 +1,7 @@
 // The main screens in every language of locales/languages.json, drawn by the real views
-// (scripts/test_ui_screens.py builds and runs this): Scope with a record, its FFT and Trigger panel,
-// the DMM digital, analog and live trend, the generator and its Wave panel, the Bode plot, results and table, the
-// decoder's panel, table and strip with decoded events, and a long notice.
+// (scripts/test_ui_screens.py builds and runs this). Coverage includes Scope, FFT, FFT waterfall, Trigger and
+// Analyze panels, DMM digital, analog, live trend and menus, the generator and its panels, the Bode plot, results
+// and table, the decoder's panels, table and strip with decoded events, and a long notice.
 // Gate for each language: no critical overflow (a setting, value, reading, state or warning that does
 // not fit: ui::TextDiagnostics), no label clipped (one ending in an ellipsis is a name and allowed) or
 // outside its parent or the screen, no text shortened by its buffer (i18n::truncations).
@@ -9,6 +9,7 @@
 #include "openosc/measurement/wow_flutter.hpp"
 #include "openosc/decode/protocols/types.hpp"
 #include "openosc/decode/result.hpp"
+#include "openosc/decode/table_history.hpp"
 #include "openosc/generator/waveform.hpp"
 #include "openosc/i18n/text.hpp"
 #include "openosc/ui/application_view.hpp"
@@ -16,9 +17,14 @@
 #include "openosc/ui/components/text_fit.hpp"
 #include "openosc/ui/editors/decoder_properties.hpp"
 #include "openosc/ui/editors/generator_editor.hpp"
-#include "openosc/ui/editors/meter_properties.hpp"
+#include "openosc/ui/editors/meter_menu.hpp"
+#include "openosc/ui/editors/scope_actions.hpp"
+#include "openosc/ui/editors/meter_current_loop_properties.hpp"
 #include "openosc/ui/editors/meter_voltage_warning_properties.hpp"
 #include "openosc/ui/editors/trigger_editor.hpp"
+#include "openosc/ui/screens/meter_screen.hpp"
+#include "openosc/ui/scope/controls.hpp"
+#include "src/display/lv_display_private.h" // The display's invalidated areas (the waterfall's repaint).
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -42,6 +48,34 @@ std::string language, screen;
 struct Finding { std::string language, screen, component, reason, text; int boxWidth, width; };
 std::vector<Finding> findings;
 unsigned clipped = 0;
+
+// A physical menu row can go from a switch to a slider to a text value as the user
+// changes pages. Keep only the current control, even after revisiting each page.
+bool menuRowReuse(lv_display_t *display) {
+    using Row = ui::MenuRow;
+    auto *panel = lv_obj_create(lv_screen_active());
+    lv_obj_set_size(panel, 320, 240);
+    ui::MenuPalette palette;
+    Row row;
+    const auto count = [&](const lv_obj_class_t *type) { return lv_obj_get_child_count_by_type(row.root(), type); };
+    row.update(panel, 12, 24, "Action", "", true, palette);
+    bool ok = count(&lv_label_class) == 1;
+    for (unsigned i = 0; i < 8; ++i) {
+        row.update(panel, 12, 24, "Enabled", "", true, palette, Row::X, 290, {Row::ToggleWidth});
+        row.toggle(i % 2);
+        ok &= count(&lv_switch_class) == 1 && !count(&lv_slider_class);
+        row.update(panel, 12, 24, "Brightness", "", false, palette, Row::X, 290, {Row::SliderWidth});
+        row.slider(50, 0, 100);
+        ok &= !count(&lv_switch_class) && count(&lv_slider_class) == 1;
+        row.update(panel, 12, 24, "Channel", "CH1", true, palette);
+        lv_refr_now(display);
+        auto *value = lv_obj_get_child_by_type(row.root(), 1, &lv_label_class);
+        ok &= !count(&lv_switch_class) && !count(&lv_slider_class) && count(&lv_label_class) == 2
+              && value && lv_obj_is_visible(value) && !std::strcmp(lv_label_get_text(value), "CH1");
+    }
+    lv_obj_delete(panel);
+    return ok;
+}
 
 bool menuGlyphs(lv_display_t *display) {
     auto *panel = lv_obj_create(lv_screen_active());
@@ -123,6 +157,16 @@ void labels(lv_obj_t *object) {
         }
     }
     for (unsigned i = 0; i < lv_obj_get_child_count(object); ++i) labels(lv_obj_get_child(object, int32_t(i)));
+}
+// The rows just above the soft keys stay one colour: nothing drawn within MeterScreen::MinGap of them.
+bool clearAboveKeys(lv_display_t *display) {
+    lv_obj_invalidate(lv_screen_active());
+    lv_refr_now(display);
+    const int keys = ui::ScreenLayout::MenuKeysY, first = keys - ui::MeterScreen::MinGap;
+    for (int y = first; y < keys; ++y)
+        for (int x = 0; x < 320; ++x)
+            if (front[y * 320 + x] != front[first * 320]) return false;
+    return true;
 }
 void begin(const char *name) {
     screen = name;
@@ -414,6 +458,260 @@ bool generatorStates(ApplicationView &view, const Theme &theme) {
     if (ok) std::puts("Generator state: localized badge and Output card, including communication and hardware status");
     return ok;
 }
+// The FFT waterfall (GitHub #571) through the real Scope view: one row per record and none for a repaint
+// or a held repaint; a new row repaints its band and the sweep marker only; the waterfall's own settings
+// and another frequency axis clear it, a trace's settings keep it; rows are drawn from its palette; the
+// trails it borrowed are zero again in Y-T.
+bool waterfallView(ApplicationView &view, lv_display_t *display, const Theme &theme, scope::FrameMetadata m,
+                   const uint16_t *const *banks, unsigned samples) {
+    bool ok = true;
+    const auto fail = [&](const char *what) { std::printf("Waterfall FAILED: %s\n", what); ok = false; };
+    view.build(theme);
+    view.measurement(ApplicationState{});
+    auto &widget = view.waveform();
+    const auto &model = widget.model();
+    const auto record = [&](uint32_t sequence, bool held) {
+        m.sequence = sequence;
+        widget.trigger(scope::Channel::Ch1, 12); // The controller passes the level with every frame (showTrigger).
+        view.capture(scope::FrameView(m, banks, samples), held, 0, DataStatus::Ok);
+        return model.waterfall().count();
+    };
+    auto options = widget.options();
+    options.persistenceMs = plot::InfinitePersistence; // Y-T trails first, in the bitmap the waterfall borrows.
+    widget.configure(options);
+    record(1, false);
+    if (!model.storage().persistence.hasPixels()) fail("Y-T drew no trail");
+    plot::Controls controls;
+    controls.options = options;
+    controls.adjust(plot::Controls::View, -1); // Y-T steps back to the last view.
+    char name[32];
+    controls.choiceName(plot::Controls::View, controls.choice(plot::Controls::View), name, sizeof name);
+    if (controls.options.mode != plot::Mode::Waterfall || controls.choices(plot::Controls::View) != 5 ||
+        std::strcmp(name, tr(TextId::ControlsWaterfall)) != 0)
+        fail("View does not list Waterfall last");
+    options = controls.options;
+    widget.configure(options);
+    if (record(1, false) != 1 || model.storage().persistence.hasPixels()) fail("the shown record did not make the first row");
+    if (record(2, false) != 2 || record(2, false) != 2) fail("a record added no row, or a repaint added one");
+    const auto plot = widget.plotArea();
+    const unsigned first = model.waterfall().head();
+    lv_refr_now(display);
+    if (record(3, false) != 3) fail("the third record added no row");
+    bool repainted = false;
+    for (uint32_t i = 0; i < display->inv_p; ++i) {
+        const auto &a = display->inv_areas[i];
+        if (a.x2 < plot.x1 || a.x1 > plot.x2 || a.y2 < plot.y1 || a.y1 > plot.y2) continue;
+        repainted = true;
+        if (a.y1 < plot.y1 + int(first) || a.y2 > plot.y1 + int(first) + 1) fail("a new row repainted more than its band and the marker");
+    }
+    if (!repainted) fail("a new row repainted nothing");
+    lv_obj_invalidate(lv_screen_active());
+    lv_refr_now(display);
+    // The 16 kHz tone at 1 kHz bins, 300 columns over 1024 bins: a bright column near x = 5, a dark floor.
+    const uint8_t *row = model.waterfall().row(0);
+    const unsigned width = model.viewport().width;
+    const auto peak = row ? std::max_element(row, row + width) - row : -1;
+    if (!row || peak < 3 || peak > 7 || row[peak] < 48 || row[width / 2] > 8) fail("the first row's levels do not show the tone");
+    bool palette = true;
+    for (unsigned x = 0; row && x < width; ++x)
+        palette &= front[(plot.y1) * 320 + plot.x1 + int(x)] == plot::WaterfallPalette[row[x]];
+    if (!palette) fail("the first row is not drawn from the palette");
+    const auto readout = widget.palette().readout;
+    const uint16_t ink = uint16_t(((readout >> 8) & 0xf800) | ((readout >> 5) & 0x07e0) | ((readout >> 3) & 0x001f));
+    if (front[(plot.y1 + int(model.waterfall().head())) * 320 + plot.x1 + int(width / 2)] != ink) fail("no sweep marker under the newest row");
+    // A trace's scale keeps the rows; the waterfall's zoom and grid shape clear them, and the shown record
+    // makes the first row again.
+    options.channels[1].gainPercent = 200;
+    widget.configure(options);
+    if (record(3, false) != 3) fail("a CH2 gain change cleared the rows");
+    options.zoom = 2;
+    widget.configure(options);
+    if (record(3, false) != 1) fail("zoom kept rows of another frequency axis");
+    options.squareGrid = true;
+    widget.configure(options);
+    if (record(3, false) != 1 || model.waterfall().width() != model.viewport().width) fail("the square grid kept the old rows");
+    // The analog gain changes the meaning of the levels even with the same frequency bins.
+    record(4, false);
+    const double spacing = model.spectrum().binHz;
+    m.channels[0].millivoltsPerDivision *= 2;
+    m.channels[0].voltsPerCode *= 2;
+    if (record(5, false) != 1 || model.spectrum().binHz != spacing)
+        fail("another input range with the same bins kept the old rows");
+    // Another sample rate is another axis: its first record starts again.
+    record(6, false);
+    m.samplesPerSecond = {1024000, 1};
+    if (record(7, false) != 1) fail("another sample rate kept the rows");
+    // HOLD: a held repaint adds nothing; a Single (a new held record) adds its row.
+    if (record(8, false) != 2 || record(8, true) != 2 || record(9, true) != 3) fail("HOLD added a row or Single did not");
+    widget.clearHistory();
+    if (model.waterfall().count() || record(10, false) != 1) fail("Clear kept rows");
+    // Back to Y-T: the borrowed bitmap is zero before any trail.
+    options.mode = plot::Mode::Time;
+    widget.configure(options);
+    const auto &bitmap = model.storage().persistence;
+    if (std::any_of(bitmap.bytes(), bitmap.bytes() + bitmap.byteCount(), [](uint8_t b) { return b != 0; }))
+        fail("Y-T inherited waterfall bytes");
+    if (ok) std::puts("Waterfall: a row a record, band repaints, palette, clears on its own settings and axis, HOLD, Y-T trails clean");
+    return ok;
+}
+
+// Decoder annotation strip insets: all bottom-aligned plot overlays and Y-T+FFT stay above
+// DecodeStrip in Time and SpectrumOverlay modes, while Spectrum, XY and Waterfall hide the strip.
+bool decodeAnnotationInsets(ApplicationView &view, lv_display_t *display, const Theme &theme,
+                            const scope::FrameView &sineFrame, const scope::FrameMetadata &sineMetadata) {
+    const auto render = [&] {
+        lv_obj_invalidate(lv_screen_active());
+        lv_refr_now(display);
+    };
+    const auto drawn = [](uint32_t color) { return lv_color_to_u16(lv_color_hex(color)); };
+    const auto hasColor = [&](int x1, int y1, int x2, int y2, uint32_t color) {
+        const uint16_t want = drawn(color);
+        for (int y = y1; y <= y2; ++y)
+            for (int x = x1; x <= x2; ++x)
+                if (front[y * 320 + x] == want) return true;
+        return false;
+    };
+
+    static uint16_t zeros[4096]{};
+    const uint16_t *zeroBanks[] = {zeros, nullptr, nullptr, nullptr};
+    auto zeroMeta = sineMetadata;
+    zeroMeta.channels[1].enabled = false;
+    zeroMeta.sequence = 10;
+    const scope::FrameView zeroFrame(zeroMeta, zeroBanks, 4096);
+
+    view.build(theme);
+    view.measurement(ApplicationState{});
+    auto options = view.waveform().options();
+    options.mode = plot::Mode::Time;
+    options.squareGrid = false;
+    options.averaging = 1;
+    options.cursors = {};
+    view.waveform().inlineScales(false);
+    view.waveform().configure(options);
+    view.decoder(true, decoding::View::Annotations);
+    view.capture(zeroFrame, false, 0, DataStatus::Ok);
+    render();
+
+    const auto area = view.waveform().plotArea();
+    lv_area_t strip;
+    lv_obj_get_coords(view.decodeStrip().object(), &strip);
+    const int stripTop = area.y2 - ui::ScreenLayout::AnnotationStrip + 1;
+
+    bool ok = true;
+    const auto report = [&](const char *name, bool passed) {
+        std::printf("  decodeAnnotationInsets[%s]: %s\n", name, passed ? "PASS" : "FAIL");
+        ok &= passed;
+    };
+    const auto snap = [&](const char *name) {
+        if (screenshots) bmp(directory + "/decode-inset-" + std::string(name) + ".bmp");
+    };
+
+    // 1. Strip visibility by plot mode.
+    const bool timeShown = view.decodeStrip().visible() && strip.y2 == area.y2 &&
+                           lv_area_get_height(&strip) == ui::ScreenLayout::AnnotationStrip;
+    options.mode = plot::Mode::Spectrum;
+    view.waveform().configure(options);
+    view.decoder(true, decoding::View::Annotations);
+    const bool fftHidden = !view.decodeStrip().visible();
+    options.mode = plot::Mode::XY;
+    view.waveform().configure(options);
+    view.decoder(true, decoding::View::Annotations);
+    const bool xyHidden = !view.decodeStrip().visible();
+    options.mode = plot::Mode::Waterfall;
+    view.waveform().configure(options);
+    view.decoder(true, decoding::View::Annotations);
+    const bool waterfallHidden = !view.decodeStrip().visible();
+    options.mode = plot::Mode::SpectrumOverlay;
+    view.waveform().configure(options);
+    view.decoder(true, decoding::View::Annotations);
+    const bool overlayShown = view.decodeStrip().visible();
+    report("mode_visibility", timeShown && fftHidden && xyHidden && waterfallHidden && overlayShown);
+
+    // 2. Cursor readouts above strip.
+    options.mode = plot::Mode::Time;
+    options.averaging = 1;
+    options.cursors.time = true;
+    options.cursors.voltage = true;
+    options.cursors.xA = 350;
+    options.cursors.xB = 650;
+    options.cursors.yA = 250;
+    options.cursors.yB = 450;
+    view.waveform().configure(options);
+    view.decoder(true, decoding::View::Annotations);
+    view.capture(zeroFrame, false, 0, DataStatus::Ok);
+    render();
+    snap("cursor_readouts");
+    const bool dtAbove = hasColor(area.x1 + 4, stripTop - 15, area.x1 + 60, stripTop - 1, theme.cursor);
+    const bool dvAbove = hasColor(area.x1 + 4, stripTop - 29, area.x1 + 60, stripTop - 16, theme.cursor);
+    report("cursor_readouts", dtAbove && dvAbove);
+
+    // 3. Bottom-edge level cursor 'a' tag flipped above strip.
+    options.cursors.time = false;
+    options.cursors.voltage = true;
+    options.cursors.yA = 960;
+    options.cursors.yB = 200;
+    view.waveform().configure(options);
+    view.capture(zeroFrame, false, 0, DataStatus::Ok);
+    render();
+    snap("level_cursor_tag");
+    report("level_cursor_tag", hasColor(area.x2 - 14, stripTop - 15, area.x2, stripTop - 1, theme.cursor));
+
+    // 4. AVG indicator + cursor readout stacking.
+    options.averaging = 4;
+    options.cursors.time = true;
+    options.cursors.voltage = false;
+    options.cursors.xA = 350;
+    options.cursors.xB = 650;
+    view.waveform().configure(options);
+    view.capture(zeroFrame, false, 0, DataStatus::Ok);
+    render();
+    snap("avg_and_cursors");
+    const bool avgShown = hasColor(area.x1 + 8, stripTop - 14, area.x1 + 38, stripTop - 1, theme.foreground);
+    const bool dtStacked = hasColor(area.x1 + 4, stripTop - 29, area.x1 + 60, stripTop - 15, theme.cursor);
+    report("avg_and_cursors", avgShown && dtStacked);
+
+    // 5. Bottom clip arrow 'v' above strip.
+    options.averaging = 1;
+    options.cursors.time = false;
+    options.cursors.voltage = false;
+    options.channels[0].positionPermille = 1200;
+    view.waveform().configure(options);
+    view.capture(zeroFrame, false, 0, DataStatus::Ok);
+    render();
+    snap("clip_arrow");
+    report("clip_arrow", hasColor(area.x2 - 14, stripTop - 14, area.x2, stripTop - 1, theme.channel1));
+
+    // 6. Y-T+FFT scaled spectrum baseline & -80 label above strip.
+    options.channels[0].positionPermille = 500;
+    options.mode = plot::Mode::SpectrumOverlay;
+    options.spectrum.window = scope::SpectrumWindow::Blackman;
+    view.waveform().configure(options);
+    view.decoder(true, decoding::View::Annotations);
+    view.capture(sineFrame, true, 0, DataStatus::Ok);
+    render();
+    snap("ytfft_overlay");
+    const int width = lv_area_get_width(&area);
+    const bool baselineAbove = hasColor(area.x1 + width / 2, stripTop - 3, area.x2 - 40, stripTop - 1, theme.math);
+    const bool dbLabelAbove = hasColor(area.x2 - 36, stripTop - 28, area.x2 - 2, stripTop - 15, theme.foreground);
+    report("ytfft_overlay", baselineAbove && dbLabelAbove);
+
+    // 7. Legacy inline scales above strip.
+    options.mode = plot::Mode::Time;
+    view.waveform().inlineScales(true);
+    view.waveform().configure(options);
+    view.decoder(true, decoding::View::Annotations);
+    view.capture(zeroFrame, false, 0, DataStatus::Ok);
+    render();
+    snap("legacy_scales");
+    const bool chScaleAbove = hasColor(area.x1 + 4, stripTop - 14, area.x1 + 60, stripTop - 1, theme.channel1);
+    const bool tbScaleAbove = hasColor(area.x2 - 98, stripTop - 14, area.x2 - 4, stripTop - 1, theme.foreground);
+    report("legacy_scales", chScaleAbove && tbScaleAbove);
+
+    view.decoder(false, decoding::View::Annotations);
+    view.waveform().inlineScales(false);
+    std::printf("Decoder annotation strip insets: %s\n", ok ? "passed" : "FAILED");
+    return ok;
+}
 } // namespace
 
 int main(int argc, char **argv) {
@@ -425,6 +723,10 @@ int main(int argc, char **argv) {
     lv_display_set_color_format(display, LV_COLOR_FORMAT_RGB565);
     lv_display_set_buffers(display, screens[0], screens[1], sizeof screens[0], LV_DISPLAY_RENDER_MODE_DIRECT);
     lv_display_set_flush_cb(display, flush);
+    if (!menuRowReuse(display)) {
+        std::puts("Menu row retained an obsolete control or lost its value");
+        return 1;
+    }
     if (!menuGlyphs(display)) {
         std::puts("Menu rows clip tall glyphs");
         return 1;
@@ -518,8 +820,10 @@ int main(int argc, char **argv) {
         }
         std::puts("Auto HD/Peak: a clean Single after a noisy RUN shows aHD, graded and not, after a repaint too");
     }
+    if (!waterfallView(view, display, theme, metadata, banks, Samples)) return 1;
     if (!meterPalettes(view, display, theme)) return 1;
     if (!generatorStates(view, theme)) return 1;
+    if (!decodeAnnotationInsets(view, display, theme, frame, metadata)) return 1;
     auto *report = std::fopen((directory + "/report.tsv").c_str(), "w");
     if (!report) return 2;
     std::fprintf(report, "language\tscreen\tcomponent\toutcome\tcritical\tbox_w\ttext_w\ttext\n");
@@ -545,6 +849,19 @@ int main(int argc, char **argv) {
         trigger.calibration(metadata);
         view.properties(trigger, 0);
         shot(display);
+        const auto panel = [&](const char *name, const ui::PropertyList &list) {
+            for (unsigned row = 0; row < list.count(); row += 5) {
+                const auto label = std::string(name) + "-" + std::to_string(row / 5 + 1);
+                begin(label.c_str());
+                view.properties(list, row);
+                shot(display);
+            }
+        };
+        ui::ScopeActions actions;
+        using AnalyzePage = ui::AnalyzeMenu::Page;
+        panel("analyze", ui::AnalyzeMenu(actions, AnalyzePage::Root));
+        panel("analyze-save", ui::AnalyzeMenu(actions, AnalyzePage::Save));
+        panel("analyze-position", ui::AnalyzeMenu(actions, AnalyzePage::Position));
         fresh();
         view.measurement(state);
         auto options = view.waveform().options();
@@ -624,6 +941,16 @@ int main(int argc, char **argv) {
         }
         shot(display);
         view.decoder(false, decoding::View::Split);
+        // The FFT waterfall with a sweep of rows, its frequency strip and the Analyze card's view name.
+        fresh();
+        begin("scope-waterfall");
+        view.measurement(state);
+        auto waterfall = view.waveform().options();
+        waterfall.mode = plot::Mode::Waterfall;
+        view.waveform().configure(waterfall);
+        auto rows = metadata;
+        for (unsigned i = 0; i < 40; ++i, ++rows.sequence) view.capture(scope::FrameView(rows, banks, Samples), false, 0, DataStatus::Ok);
+        shot(display);
         // The decoder over the record: its table and strip, then its panel.
         fresh();
         begin("decoder");
@@ -638,7 +965,34 @@ int main(int argc, char **argv) {
         begin("decoder-panel");
         view.properties(ui::DecoderProperties(), 0);
         shot(display);
+        decoding::Settings uartPanel;
+        uartPanel.protocol = decoding::Protocol::Uart;
+        uartPanel.enabled = true;
+        using DecoderPage = ui::DecoderProperties::Page;
+        auto swdPanel = uartPanel;
+        swdPanel.protocol = decoding::Protocol::Swd;
+        swdPanel.channel = 1;
+        panel("decoder-swd", ui::DecoderProperties(swdPanel));
+        panel("decoder-swd-options", ui::DecoderProperties(swdPanel, DecoderPage::Protocol));
+        panel("decoder-swd-thresholds", ui::DecoderProperties(swdPanel, DecoderPage::Thresholds));
+        panel("decoder-uart", ui::DecoderProperties(uartPanel));
+        panel("decoder-uart-options", ui::DecoderProperties(uartPanel, DecoderPage::Protocol));
+        panel("decoder-thresholds", ui::DecoderProperties(uartPanel, DecoderPage::Thresholds));
         view.decoder(false, decoding::View::Split);
+        // The live Table with a history whose newest burst was cut by its record (GitHub #477): its line fits.
+        fresh();
+        begin("decoder-table-cut");
+        view.measurement(state);
+        view.decoder(true, decoding::View::Table);
+        decoding::TableHistory history;
+        const decoding::UartSettings uart;
+        history.observe(nullptr, sets->revision() - 1, uart);
+        history.observe(sets->published(), sets->revision(), uart); // Its events from the record's first point: a slice.
+        if (!history.cut()) { std::printf("%s %s FAILED: expected a cut burst\n", language.c_str(), screen.c_str()); return 1; }
+        table.history = &history; table.historyVersion = history.version(); table.selected = 0;
+        view.decoderResults(table, "DONE 8 ev", nullptr);
+        shot(display);
+        view.decoder(false, decoding::View::Table);
         // The DMM: digital, then the analog dial.
         fresh();
         begin("dmm");
@@ -654,6 +1008,33 @@ int main(int argc, char **argv) {
         view.multimeter(result, false, DataStatus::Ok, &statistics);
         view.multimeterStatus(result, false, DataStatus::Ok);
         shot(display);
+        // GitHub #242: removing the bar lowers the reading into its rows instead of leaving a hole below.
+        const auto withBar = view.meterReadingBox();
+        ui::MeterContext noBar;
+        noBar.statistics = &statistics;
+        noBar.showBar = false;
+        view.multimeter(result, false, DataStatus::Ok, noBar);
+        const auto withoutBar = view.meterReadingBox();
+        const bool statisticsClear = clearAboveKeys(display);
+        ui::MeterContext bare;
+        bare.showStatistics = false;
+        bare.showBar = false;
+        view.multimeter(result, false, DataStatus::Ok, bare);
+        const auto withoutBarOrStatistics = view.meterReadingBox();
+        ui::MeterContext barOnly;
+        barOnly.showStatistics = false;
+        view.multimeter(result, false, DataStatus::Ok, barOnly);
+        const auto withoutStatistics = view.meterReadingBox();
+        const bool barClear = clearAboveKeys(display);
+        if (withoutBar.y1 <= withBar.y1 || withoutBarOrStatistics.y1 <= withBar.y1 || withoutStatistics.y1 <= withBar.y1) {
+            std::printf("%s: removing the bar or statistics did not lower the DMM reading\n", language.c_str());
+            ++failed;
+        }
+        if (!statisticsClear || !barClear) {
+            std::printf("%s: the DMM's MIN/MAX/AVG or bar is within MinGap of the keys\n", language.c_str());
+            ++failed;
+        }
+        view.multimeter(result, false, DataStatus::Ok, &statistics);
         begin("dmm-analog");
         view.multimeter(result, false, DataStatus::Ok, ui::MeterContext{&statistics, nullptr, nullptr, 3, true, 0, 0});
         shot(display);
@@ -673,6 +1054,67 @@ int main(int argc, char **argv) {
         warningContext.warningColor = MeterPreferences::DefaultWarningColor;
         warningContext.display = 3;
         view.multimeter(mains, false, DataStatus::Ok, warningContext);
+        shot(display);
+        // 4-20 mA current-loop mode (GitHub #276): default 0-100%, custom span HIGH, and analog dial.
+        dmm::Result loopReading;
+        loopReading.kind = dmm::Kind::Dc; loopReading.range = dmm::RangeMode::Auto; loopReading.currentInput = true;
+        loopReading.primary = {0.012, Quantity::Current, DataStatus::Ok};
+        std::strcpy(loopReading.mainText, "12.000"); loopReading.rawMagnitude = 12000; loopReading.decimals = 3; std::strcpy(loopReading.unit, "mA");
+        dmm::Statistics loopStats;
+        loopStats.push({0.004, Quantity::Current, DataStatus::Ok});
+        loopStats.push({0.020, Quantity::Current, DataStatus::Ok});
+        loopStats.push(loopReading.primary);
+        ui::MeterContext loopContext;
+        loopContext.statistics = &loopStats;
+        loopContext.currentLoop = true;
+        begin("dmm-current-loop");
+        view.multimeter(loopReading, false, DataStatus::Ok, loopContext);
+        shot(display);
+        loopReading.primary = {0.021, Quantity::Current, DataStatus::Ok};
+        std::strcpy(loopReading.mainText, "21.000"); loopReading.rawMagnitude = 21000;
+        loopContext.loopSettings = {-400, 1000};
+        begin("dmm-current-loop-custom");
+        view.multimeter(loopReading, false, DataStatus::Ok, loopContext);
+        shot(display);
+        loopContext.display = 3;
+        begin("dmm-current-loop-analog");
+        view.multimeter(loopReading, false, DataStatus::Ok, loopContext);
+        // Let the needle reach the reading before capturing the frame.
+        for (unsigned t = 0; t < 2400; t += 16)
+            view.multimeterBar(loopReading, DataStatus::Ok, nullptr, lv_tick_get() + t);
+        shot(display);
+        // The mapped value in the large digits, the mA and its tag under them; NAMUR NE43's fault and
+        // open-loop tags; square-root flow on a wide whole-unit span.
+        loopContext.display = 0;
+        loopReading.primary = {0.012, Quantity::Current, DataStatus::Ok};
+        std::strcpy(loopReading.mainText, "12.000"); loopReading.rawMagnitude = 12000;
+        loopContext.loopSettings = {320, 2120, dmm::LoopUnit::Fahrenheit, dmm::CurrentLoopSettings::ScaledPrimary};
+        begin("dmm-current-loop-scaled");
+        view.multimeter(loopReading, false, DataStatus::Ok, loopContext);
+        shot(display);
+        loopReading.primary = {0.0215, Quantity::Current, DataStatus::Ok};
+        std::strcpy(loopReading.mainText, "21.500"); loopReading.rawMagnitude = 21500;
+        loopContext.loopSettings = {0, 1000, dmm::LoopUnit::Auto, dmm::CurrentLoopSettings::Namur};
+        begin("dmm-current-loop-namur");
+        view.multimeter(loopReading, false, DataStatus::Ok, loopContext);
+        shot(display);
+        loopReading.primary = {0.0002, Quantity::Current, DataStatus::Ok};
+        std::strcpy(loopReading.mainText, "0.200"); loopReading.rawMagnitude = 200;
+        loopContext.loopSettings = {0, 200000, dmm::LoopUnit::Cfm, uint8_t(dmm::CurrentLoopSettings::Namur |
+            dmm::CurrentLoopSettings::SquareRoot | dmm::CurrentLoopSettings::ScaledPrimary | dmm::CurrentLoopSettings::WholeNumbers)};
+        begin("dmm-current-loop-open");
+        view.multimeter(loopReading, false, DataStatus::Ok, loopContext);
+        shot(display);
+        loopContext.loopSettings = {0, 1000, dmm::LoopUnit::Auto, dmm::CurrentLoopSettings::ZeroBased};
+        begin("dmm-current-loop-zero");
+        view.multimeter(loopReading, false, DataStatus::Ok, loopContext);
+        shot(display);
+        loopReading.primary = {0.008, Quantity::Current, DataStatus::Ok};
+        std::strcpy(loopReading.mainText, "8.000"); loopReading.rawMagnitude = 8000;
+        loopContext.loopSettings = {0, 10000, dmm::LoopUnit::Gpm,
+                                    uint8_t(dmm::CurrentLoopSettings::WholeNumbers | dmm::CurrentLoopSettings::SquareRoot)};
+        begin("dmm-current-loop-flow");
+        view.multimeter(loopReading, false, DataStatus::Ok, loopContext);
         shot(display);
         begin("dmm-trend");
         dmm::History trend;
@@ -700,23 +1142,43 @@ int main(int argc, char **argv) {
         const dmm::TemperatureSettings junction{-100, false, dmm::JunctionSource::Manual, dmm::ThermocoupleType::B};
         ui::MeterProperties meter(result);
         meter.temperature(junction);
+        ui::MeterMenu meterMenu(meter);
+        using MeterPage = ui::MeterMenu::Page;
+        panel("dmm-measurement", meterMenu);
+        meterMenu.page(MeterPage::Logging);
+        panel("dmm-logging", meterMenu);
+        meterMenu.page(MeterPage::Statistics);
+        panel("dmm-statistics-menu", meterMenu);
+        meterMenu.page(MeterPage::Appearance);
+        panel("dmm-appearance", meterMenu);
+        meterMenu.page(MeterPage::FunctionKeys);
+        panel("dmm-function-keys", meterMenu);
+        meterMenu.page(MeterPage::Alerts);
         begin("dmm-voltage-warning-row");
-        view.properties(meter, ui::MeterProperties::VoltageWarning);
+        view.properties(meterMenu, meterMenu.row(ui::MeterProperties::VoltageWarning));
         shot(display);
         begin("dmm-voltage-warning");
         view.properties(ui::MeterVoltageWarningProperties(), ui::MeterVoltageWarningProperties::Color);
         shot(display);
+        begin("dmm-current-loop-panel");
+        view.properties(ui::MeterCurrentLoopProperties({-400, 1000}), ui::MeterCurrentLoopProperties::Low);
+        shot(display);
+        begin("dmm-current-loop-panel-options");
+        view.properties(ui::MeterCurrentLoopProperties({0, 20000, dmm::LoopUnit::Ppm, uint8_t(dmm::CurrentLoopSettings::WholeNumbers |
+            dmm::CurrentLoopSettings::Namur | dmm::CurrentLoopSettings::ScaledPrimary)}), ui::MeterCurrentLoopProperties::Readout);
+        shot(display);
         begin("dmm-thermocouple");
-        view.properties(meter, ui::MeterProperties::ThermocoupleType);
+        meterMenu.page(MeterPage::Temperature);
+        view.properties(meterMenu, meterMenu.row(ui::MeterProperties::ThermocoupleType));
         shot(display);
         begin("dmm-thermocouple-manual");
-        view.properties(meter, ui::MeterProperties::ColdJunction);
+        view.properties(meterMenu, meterMenu.row(ui::MeterProperties::ColdJunction));
         shot(display);
         auto automatic = junction;
         automatic.source = dmm::JunctionSource::McuLive;
         meter.temperature(automatic).mcuJunction(-100);
         begin("dmm-thermocouple-mcu");
-        view.properties(meter, ui::MeterProperties::JunctionSource);
+        view.properties(meterMenu, meterMenu.row(ui::MeterProperties::JunctionSource));
         shot(display);
         begin("dmm-thermocouple-warning");
         char warning[96];
@@ -735,7 +1197,15 @@ int main(int argc, char **argv) {
         shot(display);
         begin("generator-wave");
         ui::GeneratorEditor wave;
-        wave.begin(output.requested, true);
+        wave.begin(output.requested, ui::GeneratorEditor::Page::Wave);
+        view.properties(wave, 0);
+        shot(display);
+        begin("generator-parameters");
+        wave.begin(output.requested, ui::GeneratorEditor::Page::Parameters);
+        view.properties(wave, 0);
+        shot(display);
+        begin("generator-output");
+        wave.begin(output.requested, ui::GeneratorEditor::Page::Output);
         view.properties(wave, 0);
         shot(display);
         // Bode: the plot, its results, its table.

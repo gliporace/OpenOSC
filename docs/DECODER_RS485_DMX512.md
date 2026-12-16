@@ -27,11 +27,14 @@ reference with the intended USB connection in place before attaching the probes.
 
 ## Settings
 
+The rows from Source to Polarity are in **Analyze → Decoder → Protocol settings**. The
+threshold and hysteresis rows are in **Analyze → Decoder → Thresholds**.
+
 | Row | Choices | Meaning |
 | --- | --- | --- |
 | Source | `Data+ CH1 - Data- CH2` (default), `Receiver RO on CH1/CH2` | The differential pair, or the logic output of an external receiver |
 | RO line | CH1, CH2 | Receiver source only |
-| Baud, Data bits, Parity, Stop bits, Bit order | as UART | RS-485 only; DMX512 is fixed at 250 kbaud 8N2, LSB first |
+| Baud, Data bits, Parity, Stop bits, Bit order, Data format | as UART | RS-485 only; DMX512 is fixed at 250 kbaud 8N2, LSB first |
 | Detect baud | in HOLD | RS-485 only; works on CH1 − CH2 too |
 | Polarity | `Normal (idle high)`, `Inverted (idle low)` | Normal: the line idles (MARK) where CH1 − CH2, or RO, is high |
 | CH1-CH2 thr | default 0 V | The centre of the decision band for CH1 − CH2 |
@@ -130,6 +133,18 @@ strip label is the START code and the slot count, for example `SC00 512`.
 | `EVT>` | The result's storage is full (512 rows or 4096 data bytes) |
 
 RS-485 shows the UART results: `PE`, `FE`, `BRK`, `?` and so on.
+
+In **Table** during **RUN** with finite captures, RS-485 keeps up to 12 recent rows from
+bursts with at least one character time of idle visible on both sides. Earlier rows are
+marked `hist`. A cut burst produces a warning and its fragment remains in the current
+result. Capture-relative times and Detail apply to the current record. **HOLD**, **Roll**
+and **Split** show the current result.
+
+For sparse traffic, set the baud rate and polarity, then press **AUTO** in the live RS-485
+**Table**. The preset uses the end of idle as the trigger and sets the timebase for at least
+32 characters and a trailing idle gap, subject to the available sampling rate. With **Receiver
+RO**, it uses the decoder's input and threshold. With **CH1 − CH2**, first set the Scope trigger
+source and level to cross the signal on either bus line. Increase the timebase for longer bursts.
 
 ## CSV and SCPI
 

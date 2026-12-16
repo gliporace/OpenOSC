@@ -87,12 +87,13 @@ private:
     void finish(InstrumentUsb &usb, State next, i18n::TextId notice = i18n::TextId::Count);
     void accept(const Frame &frame, uint32_t now, InstrumentUsb &usb);
     void exchange(const Frame &frame, unsigned creditBytes, InstrumentUsb &usb);
-    bool transmit(bool withRequest);
+    bool transmit(bool withRequest, uint32_t now);
     bool streaming() const;
     void releaseStream();
     void serviceStream(uint32_t now, InstrumentUsb &usb, scpi::Engine &engine);
     void serviceTransfer(uint32_t now, InstrumentUsb &usb);
     void missed(uint32_t now);
+    bool revertAfterSilence(uint32_t now);
     void expire(uint32_t now, InstrumentUsb &usb);
     // The speed the module answered at after the agreed one was in doubt: kept, or Baud and the next
     // Link one step lower.
@@ -119,6 +120,8 @@ private:
     uint8_t pendingWifiMode_ = NoWifiMode, confirmedWifiMode_ = NoWifiMode;
     int8_t zone_ = 0;
     uint8_t ceiling_ = PreferredSpeed; // The Speeds[] index the next Link asks for at most.
+    uint8_t best_ = 0;                 // The fastest the module agreed to since the start.
+    uint32_t speedStableSince_ = 0, sentAt_ = 0;
     Retry retry_;
     uint16_t credit_ = 0;
     // A Stream request until its reply: head and output, from the GUI heap while a session streams.
@@ -132,6 +135,7 @@ private:
     Statistics statistics_;
     bool pulsing_ = false, wakePending_ = false, waitingForCapture_ = false;
     bool busBlocked_ = false, transferActive_ = false;
+    bool peerMayBeFast_ = false;
     bool loadingNetworks_ = false, queuedCommand_ = false, reject_ = false, touched_ = false;
     bool autoClockPending_ = false;
     bool buzzerAwaitingStatus_ = false;
