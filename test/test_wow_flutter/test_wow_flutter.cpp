@@ -339,6 +339,49 @@ void test_both_slopes_chatter() {
     expectRelative(0.1,r.peakPercent[0],0.01,"weighted peak");
 }
 
+// The 2-sigma peak: a steady sinusoidal modulation's peak (95 % of |sin| lies under 0.997 of it).
+void test_two_sigma_of_sine() {
+    for (double fm : {4.0,10.0}) {
+        Meter m; m.configure(TimerHz,Tone::Hz3150);
+        Signal tone; tone.depth=0.001; tone.fm=fm;
+        run(m,tone,6);
+        const Reading r=m.reading();
+        TEST_ASSERT_TRUE(r.twoSigma);
+        expectRelative(0.1*Meter::weightedGain(fm,3150),r.twoSigmaPercent,0.02,"2-sigma peak");
+    }
+}
+
+// Random flutter (the comparator's jitter, near Gaussian after the weighting): 2-sigma about 1.96 x the
+// RMS, under the largest deviation.
+void test_two_sigma_of_noise() {
+    Meter m;
+    double ratio=0;
+    for (uint32_t seed=1;seed<=4;++seed) {
+        const Reading r=bothSlopes(m,0,0,2e-6,true,seed);
+        TEST_ASSERT_TRUE(r.twoSigma);
+        TEST_ASSERT_TRUE(r.twoSigmaPercent<r.peakPercent[0]);
+        ratio+=r.twoSigmaPercent/r.rmsPercent[0]/4;
+    }
+    char message[48];
+    std::snprintf(message,sizeof message,"2-sigma / RMS %.3f",ratio);
+    TEST_ASSERT_TRUE_MESSAGE(ratio>1.8 && ratio<2.15,message);
+}
+
+// Changing the weighting starts the 2-sigma levels over: none until they are filled again.
+void test_two_sigma_follows_weighting() {
+    Meter m; m.configure(TimerHz,Tone::Hz3150);
+    Signal tone; tone.depth=0.001;
+    double t=run(m,tone,6);
+    TEST_ASSERT_TRUE(m.reading().twoSigma);
+    m.setWeighting(Weighting::Unweighted);
+    TEST_ASSERT_FALSE(m.reading().twoSigma);
+    Signal more=tone;
+    while (t<9) { t=more.next(); m.edge(Signal::stamp(more.start,t)); }
+    const Reading r=m.reading();
+    TEST_ASSERT_TRUE(r.twoSigma);
+    expectRelative(0.1,r.twoSigmaPercent,0.02,"unweighted 2-sigma peak");
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_weighting_matches_table);
@@ -360,5 +403,8 @@ int main() {
     RUN_TEST(test_both_slopes_short_pulses);
     RUN_TEST(test_duty_of_needle_pulses);
     RUN_TEST(test_both_slopes_chatter);
+    RUN_TEST(test_two_sigma_of_sine);
+    RUN_TEST(test_two_sigma_of_noise);
+    RUN_TEST(test_two_sigma_follows_weighting);
     return UNITY_END();
 }

@@ -1573,6 +1573,8 @@
         },
         "wf_unweighted": "线性",
         "wf_drift": "偏移",
+        "wf_two_sigma": "2σ",
+        "wf_peak_max": "最大",
         "wf_no_tone": "CH1 无 {tone} 测试信号",
         "msg_wf_needs_scope": "速度波动需在示波器模式（非远程）",
         "msg_wf_needs_run": "请先按 RUN：速度波动需要正在运行的采集",

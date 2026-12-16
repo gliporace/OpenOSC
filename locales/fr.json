@@ -1759,6 +1759,8 @@
             "short": "Non pond."
         },
         "wf_drift": "Dérive",
+        "wf_two_sigma": "2σ",
+        "wf_peak_max": "Max",
         "wf_no_tone": "Pas de tonalité {tone} sur CH1",
         "msg_wf_needs_scope": "W&F exige Oscillo (hors commande distante)",
         "msg_wf_needs_run": "Appuyer d'abord sur RUN : W&F exige l'acquisition active",

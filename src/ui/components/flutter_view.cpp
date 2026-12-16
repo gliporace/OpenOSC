@@ -95,11 +95,19 @@ void FlutterView::colors(const Theme &theme) {
     if (root_) { lv_obj_set_style_bg_color(root_, lv_color_hex(background_), 0); lv_obj_invalidate(root_); }
 }
 
+bool FlutterView::peak(const FlutterViewData &data, float &out) {
+    const auto &r = data.reading;
+    if (!r.settled || (data.twoSigma && !r.twoSigma)) return false;
+    out = data.twoSigma ? r.twoSigmaPercent : r.peakPercent[unsigned(data.weighting)];
+    return true;
+}
+
 void FlutterView::show(const FlutterViewData &data) {
     if (!root_) return;
     const bool shown = visible();
     data_ = data;
-    const float target = data.reading.settled ? data.reading.peakPercent[unsigned(data.weighting)] / Ranges[data.range % RangeCount] : 0;
+    float shownPeak = 0;
+    const float target = peak(data, shownPeak) ? shownPeak / Ranges[data.range % RangeCount] : 0;
     if (!shown) needle_.reset(target);
     needle_.target(target);
     lv_obj_set_hidden(root_, false);
@@ -191,10 +199,14 @@ void FlutterView::readouts(lv_layer_t *layer) const {
     else std::snprintf(value, sizeof value, "%s", NoValue);
     row(3, TextId::Level, value);
 
-    text(layer, tr(TextId::ControlsPeak), ColumnLeft, PeakLabel, width, muted_); // Above the digits: any language's word fits.
-    const float peak = r.peakPercent[w];
-    const bool over = r.settled && peak > Ranges[data_.range % RangeCount];
-    if (r.settled) percent(value, sizeof value, peak, data_.range); else std::snprintf(value, sizeof value, "%s", NoValue);
+    // Above the digits, with which peak it is: any language's words fit.
+    char label[48];
+    std::snprintf(label, sizeof label, "%s  %s", tr(TextId::ControlsPeak), tr(data_.twoSigma ? TextId::WfTwoSigma : TextId::WfPeakMax));
+    text(layer, label, ColumnLeft, PeakLabel, width, muted_);
+    float shown = 0;
+    const bool have = peak(data_, shown);
+    const bool over = have && shown > Ranges[data_.range % RangeCount];
+    if (have) percent(value, sizeof value, shown, data_.range); else std::snprintf(value, sizeof value, "%s", NoValue);
     text(layer, value, ColumnLeft, PeakTop, width - 16, over ? alert_ : foreground_, 32, LV_TEXT_ALIGN_RIGHT);
     text(layer, "%", ColumnRight - 14, PeakTop + 14, 14, muted_, 14, LV_TEXT_ALIGN_RIGHT);
 

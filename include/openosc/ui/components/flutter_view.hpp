@@ -6,7 +6,7 @@
 
 namespace openosc::ui {
 // The wow and flutter meter (application/flutter.cpp) between the status bar and the soft keys, as an
-// analog instrument: a moving-coil panel meter of the peak (0 to the range, NeedleMotion's inertia, pegged
+// analog instrument: a moving-coil panel meter of the peak (2-sigma or the largest: FlutterViewData::twoSigma; 0 to the range, NeedleMotion's inertia, pegged
 // right past full scale), the frequency, drift, RMS and the tone's level beside it, the peak in large
 // digits, a status line, and the trend of the deviation (the meter's buckets, low to high) over +-range.
 struct FlutterViewData {
@@ -14,6 +14,7 @@ struct FlutterViewData {
     flutter::Tone tone = flutter::Tone::Hz3150;
     flutter::Weighting weighting = flutter::Weighting::Weighted;
     uint8_t range = 1;              // Index into FlutterView::Ranges.
+    bool twoSigma = true;           // The peak shown (needle and digits): 2-sigma, or the largest deviation.
     float levelVpp = -1;            // CH1's peak to peak (V); negative: unknown.
     const flutter::Meter *meter = nullptr; // Its trend.
     const char *status = "";        // Why there is no reading yet ("" with a reading).
@@ -43,6 +44,8 @@ public:
     void service(uint32_t now);
     // "0.052" for a percentage at the range's resolution (tests).
     static void percent(char *out, size_t size, float value, unsigned range);
+    // The peak `data` shows, in percent: false while it has none.
+    static bool peak(const FlutterViewData &data, float &out);
 
 private:
     lv_obj_t *root_ = nullptr;

@@ -20,19 +20,21 @@ The meter sets CH1 up for itself: AC coupling, an edge trigger and its own V/div
 | --- | --- |
 | **F1** | Tone: 3150 Hz or 3000 Hz |
 | **F2** | Weighting: DIN weighted or unweighted |
-| **F3**, **Up**, **Down** | Meter range (full scale): 0.1 %, 0.4 %, 1 % or 4 % |
+| **F3** | Peak: 2σ or Max (see [Readings](#readings)) |
+| **Up**, **Down** | Meter range (full scale): 0.1 %, 0.4 %, 1 % or 4 % |
 | **Left**, **Right** | CH1's V/div by hand: Left for more gain, Right for less |
 | **MENU** | Measure the tone again and choose CH1's V/div automatically |
 | **F4** or **MODE** | Exit and restore the scope |
 | Long **HOLD** | Screenshot |
 
-The tone, weighting and range stay selected until power-off.
+The tone, weighting, peak and range stay selected until power-off.
 
 ## Readings
 
 | Reading | Meaning |
 | --- | --- |
-| **Peak** | The largest deviation in the last 2 s, in large digits and on the needle |
+| **Peak 2σ** | The deviation exceeded only 5 % of the time over the last 2 s, in large digits and on the needle. This is the default. |
+| **Peak Max** | The largest deviation in the last 2 s, in large digits and on the needle |
 | **RMS** | The root mean square deviation over the last 2 s |
 | **Frequency** | The tone's mean frequency |
 | **Drift** | The tone's offset from 3000 Hz or 3150 Hz, a constant speed error |
@@ -40,7 +42,9 @@ The tone, weighting and range stay selected until power-off.
 
 - **DIN weighted** follows IEC 60386 / DIN 45507 / AES6: 0 dB at 4 Hz, within 1 dB of the standard's table from 0.1 Hz to 200 Hz.
 - **Unweighted** is a 0.5 Hz to 200 Hz band-pass.
-- Peak is the largest deviation in the window. IEC's quasi-peak detector is not modelled, so short bursts may read differently from a dedicated meter.
+- **Peak 2σ** is how software meters such as wfgui quote the peak, and it is close to the DIN peak on a deck's spec sheet. For random flutter it is about 2 × RMS. For a steady sinusoidal speed variation it reads that variation's peak, as IEC's quasi-peak detector does.
+- **Peak Max** reads random flutter about 1.5 times higher than Peak 2σ. Use it to catch short bursts.
+- IEC's quasi-peak detector itself is not modelled, so short bursts may read differently from a dedicated meter.
 
 After the tone is found, the meter shows **Settling...** for about 4 s before the first readings. If the status line says **No 3150 Hz tone on CH1**, the meter is not locked to a tone within 10 % of the selected frequency.
 

@@ -774,7 +774,7 @@ int main(int argc, char **argv) {
             ui::SoftKeys keys;
             keys.keys[0] = {"3150 Hz", TextId::WfTone, true};
             keys.keys[1] = {TextId::WfWeighted, TextId::WfWeighting, true};
-            keys.keys[2] = {"0.4 %", TextId::MeterRangeRow, true};
+            keys.keys[2] = {TextId::WfTwoSigma, TextId::ControlsPeak, true};
             keys.keys[3] = {TextId::MsgExit, "W&F", true};
             fresh();
             view.measurement(state);
@@ -787,6 +787,8 @@ int main(int argc, char **argv) {
             i18n::format<TextId::WfNoTone>(status, sizeof status, "3150 Hz");
             flutter.reading = {}; flutter.levelVpp = -1; flutter.status = status; flutter.detail = "CH1 15750/s  c 12600/s  r 3/s  d 117";
             keys.keys[1] = {TextId::WfUnweighted, TextId::WfWeighting, true};
+            keys.keys[2] = {TextId::WfPeakMax, TextId::ControlsPeak, true};
+            flutter.twoSigma = false;
             view.flutterShow(flutter);
             view.softKeys(&keys);
             shot(display);

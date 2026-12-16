@@ -26,8 +26,11 @@ namespace openosc::flutter {
 //   Butterworth about halves it, with both slopes).
 // - Unweighted: 2nd-order Butterworth band-pass, UnweightedLow to UnweightedHigh.
 // Readings come from a sliding window of Blocks blocks of BlockSeconds: the peak is the largest
-// |deviation| in the window (a steady sinusoidal modulation of peak p reads p; IEC's quasi-peak
-// detector dynamics for bursts are not modelled), the RMS its root mean square.
+// |deviation| in the window, the RMS its root mean square. The 2-sigma peak, of the selected weighting
+// only, is the level the |deviation| exceeds TwoSigmaShare of the time over the last Levels / LevelHertz
+// seconds, as software meters (wfgui) and spec sheets quote a peak: about 2 x the RMS of random flutter,
+// the peak of a steady sinusoidal modulation (as IEC's quasi-peak detector reads it; its dynamics for
+// bursts are not modelled). The largest |deviation| reads random flutter some 1.5 x higher.
 enum class Tone : uint8_t { Hz3000, Hz3150, Count };
 enum class Weighting : uint8_t { Weighted, Unweighted, Count };
 
@@ -40,6 +43,8 @@ struct Reading {
     float driftPercent=0; // (hertz - nominal) / nominal.
     float peakPercent[2]{};  // By Weighting.
     float rmsPercent[2]{};
+    bool twoSigma=false;     // twoSigmaPercent is valid (settled, and Meter::Levels levels stored).
+    float twoSigmaPercent=0; // The 2-sigma peak of the meter's weighting (Meter::twoSigma).
 };
 
 // Biquad in transposed direct form II, double precision (the Cortex-M7 FPU computes doubles).
@@ -67,6 +72,10 @@ public:
     static constexpr double LostSeconds=0.2;      // No edge for this long: the tone is lost.
     static constexpr unsigned TrendBuckets=160;   // The trend: low and high of each bucket, oldest first.
     static constexpr double BucketSeconds=0.02;   // 160 buckets: 3.2 s.
+    static constexpr unsigned Levels=200;         // The 2-sigma peak's |deviation|s: 2 s ...
+    static constexpr double LevelHertz=100;       // ... of one every 10 ms.
+    static constexpr double LevelUnit=1e-6;       // A level code: 0.0001 %, up to 6.5 %.
+    static constexpr double TwoSigmaShare=0.95;   // The share of the levels at or under the 2-sigma peak.
     struct Bucket { float low=0,high=0; };        // Percent.
 
     // timerHertz: the stamps' clock. Starts over (the tone is searched for again).
@@ -110,6 +119,9 @@ private:
     };
     void restart();
     void start(uint32_t stamp);
+    void clearLevels();
+    static uint16_t levelCode(double magnitude);
+    double twoSigma() const;              // The 2-sigma peak, a fraction; negative before Levels levels.
     struct Track { bool have=false; uint32_t last=0; }; // The last edge of one slope.
     void sample(uint32_t ticks);
     void closeBlock();
@@ -139,6 +151,9 @@ private:
     Block current_{},blocks_[Blocks]{};
     unsigned blockHead_=0,blockCount_=0;
     Bucket bucket_{},trend_[TrendBuckets]{};
+    uint16_t levels_[Levels]{};           // The 2-sigma peak's |deviation|s (LevelUnit), a ring.
+    unsigned levelHead_=0,levelCount_=0;
+    uint32_t levelFill_=0,levelSamples_=0;   // Samples since the last level, and between two.
     uint32_t bucketFill_=0;
     unsigned trendHead_=0,trendCount_=0;
     uint32_t trendSequence_=0;

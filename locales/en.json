@@ -2044,6 +2044,14 @@
             "short": "Unwtd"
         },
         "wf_drift": "Drift",
+        "wf_two_sigma": {
+            "full": "2σ",
+            "note": "The 2-sigma peak: the level the speed deviation exceeds only 5 % of the time, as spec sheets quote wow and flutter. Keep the Greek sigma."
+        },
+        "wf_peak_max": {
+            "full": "Max",
+            "note": "The largest speed deviation of the last 2 s (the absolute peak), as opposed to the 2-sigma peak. Keep it short: a soft key value."
+        },
         "wf_no_tone": {
             "full": "No {tone} tone on CH1",
             "note": "The wow and flutter meter hears no test tone. {tone} is the nominal frequency, e.g. 3150 Hz."

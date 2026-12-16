@@ -1709,6 +1709,8 @@
       "short": "Unbew."
     },
     "wf_drift": "Drift",
+    "wf_two_sigma": "2σ",
+    "wf_peak_max": "Max",
     "wf_no_tone": "Kein {tone}-Ton an CH1",
     "msg_wf_needs_scope": "W&F benötigt Scope (keine Fernsteuerung)",
     "msg_wf_needs_run": "Zuerst RUN drücken: W&F benötigt eine laufende Erfassung",

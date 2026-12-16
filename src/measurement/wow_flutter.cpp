@@ -75,6 +75,29 @@ void Meter::configure(uint32_t timerHertz,Tone tone) {
 void Meter::setWeighting(Weighting w) {
     weighting_=w;
     bucket_={}; bucketFill_=0; trendHead_=trendCount_=0; ++trendSequence_;
+    clearLevels();
+}
+
+void Meter::clearLevels() { levelHead_=levelCount_=0; levelFill_=0; }
+
+uint16_t Meter::levelCode(double magnitude) {
+    const double code=magnitude/LevelUnit+.5;
+    return code>=65535 ? uint16_t(65535) : uint16_t(code);
+}
+
+// The nearest-rank TwoSigmaShare quantile of the stored levels: the least code that at least that share of
+// them does not exceed (a bisection over the codes, no copy of the levels).
+double Meter::twoSigma() const {
+    if (levelCount_<Levels) return -1;
+    const uint32_t rank=uint32_t(std::ceil(TwoSigmaShare*Levels));
+    uint32_t low=0,high=65535;
+    while (low<high) {
+        const uint32_t middle=(low+high)/2;
+        uint32_t within=0;
+        for (unsigned i=0;i<Levels;++i) within+=levels_[i]<=middle;
+        if (within>=rank) high=middle; else low=middle+1;
+    }
+    return low*LevelUnit;
 }
 
 void Meter::restart() {
@@ -83,6 +106,7 @@ void Meter::restart() {
     acquireTicks_=0; acquirePeriods_=0; extra_=0;
     samples_=0; current_={}; blockHead_=blockCount_=0;
     bucket_={}; bucketFill_=0; trendHead_=trendCount_=0; ++trendSequence_;
+    clearLevels();
 }
 
 void Meter::start(uint32_t stamp) {
@@ -94,6 +118,8 @@ void Meter::start(uint32_t stamp) {
     settleSamples_=round32(rate_*SettleSeconds);
     blockSamples_=round32(rate_*BlockSeconds);
     bucketSamples_=round32(rate_*BucketSeconds);
+    levelSamples_=round32(rate_/LevelHertz);
+    clearLevels();
     samples_=0; current_={}; blockHead_=blockCount_=0; extra_=0;
     state_=State::Run;
 }
@@ -149,6 +175,13 @@ void Meter::sample(uint32_t ticks) {
     current_.ticks+=ticks;
     ++current_.periods;
 
+    // The selected weighting's |deviation|, LevelHertz times a second once settled: the 2-sigma peak's.
+    if (samples_>settleSamples_ && ++levelFill_>=levelSamples_) {
+        levelFill_=0;
+        levels_[levelHead_]=levelCode(std::fabs(y[unsigned(weighting_)]));
+        levelHead_=(levelHead_+1)%Levels;
+        if (levelCount_<Levels) ++levelCount_;
+    }
     const float percent=float(y[unsigned(weighting_)]*100);
     if (!bucketFill_++) bucket_={percent,percent};
     else if (percent<bucket_.low) bucket_.low=percent;
@@ -201,6 +234,9 @@ Reading Meter::reading() const {
             r.peakPercent[w]=float(peak[w]*100);
             r.rmsPercent[w]=float(std::sqrt(sumSquares[w]/double(settledPeriods))*100);
         }
+    const double sigma=twoSigma();
+    r.twoSigma=r.settled && sigma>=0;
+    if (r.twoSigma) r.twoSigmaPercent=float(sigma*100);
     return r;
 }
 

@@ -18,7 +18,7 @@
 //   mode change, Bode and the keys, as Bode's own restore does.
 // - The session lives in the analysis slot (ITCM, shared with Bode: AnalysisSlot). The edge stream in it
 //   is written by an interrupt, so whatever takes the slot from it stops the stream first (releaseSession).
-// - The tone, weighting and range chosen are kept until power-off (DTCM, three bytes).
+// - The tone, weighting, range and peak chosen are kept until power-off (DTCM, four bytes).
 #include "openosc/application/controller.hpp"
 #include "openosc/application/analysis_slot.hpp"
 #include "openosc/acquisition/edge_stream.hpp"
@@ -136,6 +136,7 @@ struct Choices {
     flutter::Tone tone = flutter::Tone::Hz3150;
     flutter::Weighting weighting = flutter::Weighting::Weighted;
     uint8_t range = 1; // 0.4 %
+    bool twoSigma = true; // The peak shown: 2-sigma (as spec sheets quote it), or the largest deviation.
 } choices;
 
 FlutterSession *sessionObject = nullptr;
@@ -169,11 +170,6 @@ ScopeRequest meterRequest(const ScopeRequest &original) {
     return r;
 }
 const char *toneName(flutter::Tone t) { return t == flutter::Tone::Hz3000 ? "3000 Hz" : "3150 Hz"; }
-const char *rangeName(unsigned range) {
-    static constexpr const char *names[] = {"0.1 %", "0.4 %", "1 %", "4 %"};
-    static_assert(sizeof names / sizeof *names == View::RangeCount);
-    return names[range % View::RangeCount];
-}
 } // namespace
 
 bool ApplicationController::flutterOwns() const { return built() && sessionObject->touched; }
@@ -251,12 +247,12 @@ void ApplicationController::showFlutter() {
         std::snprintf(s.detail, sizeof s.detail, "CH1 %lu/s c %lu/s r %lu/s d %lu  duty %s", (unsigned long)s.edgeRate,
                       (unsigned long)s.chatterRate, (unsigned long)s.restartRate, (unsigned long)s.stream.dropped(), duty);
     else std::snprintf(s.detail, sizeof s.detail, "CH1 off");
-    d.tone = choices.tone; d.weighting = choices.weighting; d.range = choices.range;
+    d.tone = choices.tone; d.weighting = choices.weighting; d.range = choices.range; d.twoSigma = choices.twoSigma;
     d.levelVpp = s.levelVpp; d.meter = &s.meter; d.status = s.status; d.detail = s.detail;
     view_.flutterShow(d);
 }
 
-// F1 the tone, F2 the weighting, F3 (Up/Down) the range, F4 or MODE exit; Left/Right CH1's V/div by hand;
+// F1 the tone, F2 the weighting, F3 the peak (2-sigma or the largest), Up/Down the range, F4 or MODE exit; Left/Right CH1's V/div by hand;
 // MENU measures the tone again, hands the V/div back to rangeFor and sets the trigger level at the tone's midpoint again now.
 void ApplicationController::flutterKeys(const KeyEvents &events, uint32_t keys, uint32_t now) {
     if ((events.shortPress & Keypad::Mode) || (keys & Keypad::F4)) { finishFlutter(now, Tooltip::Done, tr(TextId::MsgWfClosed)); return; }
@@ -271,7 +267,8 @@ void ApplicationController::flutterKeys(const KeyEvents &events, uint32_t keys, 
         choices.weighting = choices.weighting == flutter::Weighting::Weighted ? flutter::Weighting::Unweighted : flutter::Weighting::Weighted;
         s.meter.setWeighting(choices.weighting);
     }
-    if (keys & (Keypad::F3 | Keypad::Up)) choices.range = uint8_t((choices.range + 1) % View::RangeCount);
+    if (keys & Keypad::F3) choices.twoSigma = !choices.twoSigma;
+    if (keys & Keypad::Up) choices.range = uint8_t((choices.range + 1) % View::RangeCount);
     if (keys & Keypad::Down) choices.range = uint8_t((choices.range + View::RangeCount - 1) % View::RangeCount);
     if (keys & Keypad::Menu) { s.manual = false; s.measured = false; recentre(s); s.levelAt = now - LevelMs; }
     // Left: more gain (the tone taller, overdriven further), Right: less. MENU hands it back to rangeFor.
@@ -393,7 +390,7 @@ ui::SoftKeys ApplicationController::flutterSoftKeys() const {
     ui::SoftKeys keys;
     keys.keys[0] = {toneName(choices.tone), TextId::WfTone, true};
     keys.keys[1] = {choices.weighting == flutter::Weighting::Weighted ? TextId::WfWeighted : TextId::WfUnweighted, TextId::WfWeighting, true};
-    keys.keys[2] = {rangeName(choices.range), TextId::MeterRangeRow, true};
+    keys.keys[2] = {choices.twoSigma ? TextId::WfTwoSigma : TextId::WfPeakMax, TextId::ControlsPeak, true};
     keys.keys[3] = {TextId::MsgExit, "W&F", true};
     return keys;
 }
