@@ -1,5 +1,7 @@
 # Wow and flutter meter
 
+<img src="../.github/images/wow-flutter.png" width="640" alt="Wow and flutter meter on a ZT703S reading a 3150 Hz test tape: 0.202 % DIN weighted 2-sigma peak, 0.107 % RMS">
+
 The wow and flutter meter measures the speed variation of a tape deck or record player from a 3000 Hz or 3150 Hz test tone on CH1. It shows the peak on an analog needle meter, the frequency, drift, RMS and level beside it, and a 3.2 s trend of the deviation. It is a live meter: it does not log or export readings and shows no flutter spectrum.
 
 > [!WARNING]
